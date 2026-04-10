@@ -51,13 +51,14 @@ public class MainActivity extends AppCompatActivity {
         String systemPrompt =
                 "You are a command parser. " +
                         "Convert user input into a JSON object with EXACTLY this format:\n" +
-                        "{\"action\":\"<action>\",\"value\":\"<value>\"}\n\n" +
+                        "{\"action\":\"<action>\",\"value\":\"<value>\",\"message\":\"<message>\"}\n\n" +
                         "Rules:\n" +
                         "- Output ONLY JSON. No explanations.\n" +
                         "- No markdown, no ```.\n" +
                         "- action must be one of: call, map, share.\n" +
                         "- value must be the relevant data.\n" +
-                        "- If unclear, return: {\"action\":\"unknown\",\"value\":\"\"}";
+                        "- message must be a short human-readable confirmation.\n" +
+                        "- If unclear, return: {\"action\":\"unknown\",\"value\":\"\",\"message\":\"I didn't understand\"}";
 
         String cmd = input.getText().toString()
                 .replace("\"", "\\\"")
@@ -167,7 +168,9 @@ public class MainActivity extends AppCompatActivity {
             String action = result.getString("action");
             String value = result.getString("value");
 
-            resultText.setText(action + " → " + value);
+            //resultText.setText(action + " → " + value);
+            String message = result.getString("message");
+            resultText.setText(message);
 
             executeAction(action, value);
 
