@@ -1,62 +1,175 @@
 package com.example.androidprojetfac;
 
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Bundle;
 import android.widget.*;
 import androidx.appcompat.app.AppCompatActivity;
+
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 
 public class MainActivity extends AppCompatActivity {
 
     EditText input;
     Button runBtn;
     TextView resultText;
+    Button settingsBtn;
 
+    String llmLink;
+    String llmApi;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
+        SharedPreferences prefs = getSharedPreferences("LLMSettings", MODE_PRIVATE);
+
+        llmLink = prefs.getString("llm_link", "");
+        llmApi  = prefs.getString("llm_api", "");
+
         input = findViewById(R.id.input);
         runBtn = findViewById(R.id.runBtn);
+        settingsBtn = findViewById(R.id.stbtn);
         resultText = findViewById(R.id.resultText);
 
-        runBtn.setOnClickListener(v -> handleCommand());
+        runBtn.setOnClickListener(v -> sendToLLM());
+        settingsBtn.setOnClickListener(v -> {
+            Intent intent = new Intent(MainActivity.this, Settings.class);
+            startActivity(intent);
+        });
+    }
+    private void sendToLLM() {
+        String systemPrompt =
+                "You are a command parser. " +
+                        "Convert user input into a JSON object with EXACTLY this format:\n" +
+                        "{\"action\":\"<action>\",\"value\":\"<value>\"}\n\n" +
+                        "Rules:\n" +
+                        "- Output ONLY JSON. No explanations.\n" +
+                        "- No markdown, no ```.\n" +
+                        "- action must be one of: call, map, share.\n" +
+                        "- value must be the relevant data.\n" +
+                        "- If unclear, return: {\"action\":\"unknown\",\"value\":\"\"}";
+
+        String cmd = input.getText().toString().trim();
+
+        if (cmd.isEmpty()) {
+            Toast.makeText(this, "Enter a command", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        resultText.setText("Thinking...");
+
+        new Thread(() -> {
+            try {
+                URL url = new URL(llmLink);
+                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+
+                conn.setRequestMethod("POST");
+                conn.setRequestProperty("Content-Type", "application/json");
+
+                if (!llmApi.isEmpty()) {
+                    conn.setRequestProperty("Authorization", "Bearer " + llmApi);
+                }
+
+                conn.setDoOutput(true);
+
+                String json = "{\n" +
+                        "\"model\": \"qwen/qwen3.5-9b\",\n" +
+                        "\"messages\": [\n" +
+                        "{\"role\":\"system\",\"content\":\"" + systemPrompt + "\"},\n" +
+                        "{\"role\":\"user\",\"content\":\"" + cmd + "\"}\n" +
+                        "]\n" +
+                        "}";
+
+                OutputStream os = conn.getOutputStream();
+                os.write(json.getBytes());
+                os.flush();
+                os.close();
+
+                BufferedReader br = new BufferedReader(
+                        new InputStreamReader(conn.getInputStream())
+                );
+
+                StringBuilder response = new StringBuilder();
+                String line;
+
+                while ((line = br.readLine()) != null) {
+                    response.append(line);
+                }
+
+                br.close();
+
+                runOnUiThread(() -> handleLLMResponse(response.toString()));
+
+            } catch (Exception e) {
+                e.printStackTrace();
+
+                runOnUiThread(() ->
+                        resultText.setText("Error: " + e.toString()));
+            }
+        }).start();
     }
 
-    private void handleCommand() {
-        String cmd = input.getText().toString().toLowerCase().trim();
+    private void handleLLMResponse(String response) {
+        try {
+            JSONObject json = new JSONObject(response);
 
-        resultText.setText("You typed: " + cmd);
+            String content = json
+                    .getJSONArray("choices")
+                    .getJSONObject(0)
+                    .getJSONObject("message")
+                    .getString("content");
 
-        if (cmd.startsWith("call")) {
-            String number = cmd.replace("call ", "");
+            content = content.replace("```json", "")
+                    .replace("```", "")
+                    .trim();
 
+            JSONObject result = new JSONObject(content);
+
+            String action = result.getString("action");
+            String value = result.getString("value");
+
+            resultText.setText(action + " → " + value);
+
+            executeAction(action, value);
+
+        } catch (Exception e) {
+            resultText.setText("Parse error");
+            e.printStackTrace();
+        }
+    }
+
+    private void executeAction(String action, String value) {
+
+        if (action.equals("call")) {
             Intent intent = new Intent(Intent.ACTION_DIAL);
-            intent.setData(Uri.parse("tel:" + number));
+            intent.setData(Uri.parse("tel:" + value));
             startActivity(intent);
         }
 
-        else if (cmd.startsWith("map")) {
-            String location = cmd.replace("map ", "");
-
+        else if (action.equals("map")) {
             Intent intent = new Intent(Intent.ACTION_VIEW);
-            intent.setData(Uri.parse("geo:0,0?q=" + location));
+            intent.setData(Uri.parse("geo:0,0?q=" + value));
             startActivity(intent);
         }
 
-        else if (cmd.startsWith("share")) {
-            String text = cmd.replace("share ", "");
-
+        else if (action.equals("share")) {
             Intent intent = new Intent(Intent.ACTION_SEND);
             intent.setType("text/plain");
-            intent.putExtra(Intent.EXTRA_TEXT, text);
+            intent.putExtra(Intent.EXTRA_TEXT, value);
             startActivity(Intent.createChooser(intent, "Share via"));
         }
-
-        else {
-            Toast.makeText(this, "Unknown command", Toast.LENGTH_SHORT).show();
+        else if (action.equals("unknown")) {
+            resultText.setText("Unknown command");
+            return;
         }
     }
 }

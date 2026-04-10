@@ -1,5 +1,7 @@
 package com.example.androidprojetfac;
 
+import android.content.Intent;
+import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.widget.Button;
 import android.widget.EditText;
@@ -12,6 +14,9 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 
 public class Settings extends AppCompatActivity {
+    EditText llmlinkslot;
+    EditText llmapislot;
+    Button llmbtn;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -23,6 +28,16 @@ public class Settings extends AppCompatActivity {
             v.setPadding(systemBars.left, systemBars.top, systemBars.right, systemBars.bottom);
             return insets;
         });
+        SharedPreferences prefs = getSharedPreferences("LLMSettings", MODE_PRIVATE);
+
+        llmlinkslot = findViewById(R.id.llmlinkslot);
+        llmapislot = findViewById(R.id.llmapislot);
+        llmbtn = findViewById(R.id.llmbtn);
+
+        llmlinkslot.setText(prefs.getString("llm_link", ""));
+        llmapislot.setText(prefs.getString("llm_api", ""));
+
+        makesettings();
     }
     private String detectProvider(String url) {
         if (url.contains("openai")) return "openai";
@@ -32,30 +47,54 @@ public class Settings extends AppCompatActivity {
         return "unknown";
     }
     private void makesettings(){
-        EditText llmlinkslot = findViewById(R.id.llmlinkslot);
-        EditText llmapislot = findViewById(R.id.llmapislot);
-        Button llmbtn = findViewById(R.id.llmbtn);
-        llmbtn.setOnClickListener(v ->{
-            String llmlink = llmlinkslot.getText().toString();
 
-            if (llmlink == null || llmlink.trim().isEmpty()) {
-                Toast.makeText(this, "LLM URL is required", Toast.LENGTH_SHORT).show();
+        llmbtn.setOnClickListener(v ->{
+            llmlinkslot.setError(null);
+            llmapislot.setError(null);
+            String llmlink = llmlinkslot.getText().toString().trim();
+
+            if (llmlink.isEmpty()) {
+                llmlinkslot.setError("Required");
                 return;
             }
             if (!llmlink.startsWith("http://") && !llmlink.startsWith("https://")) {
-                Toast.makeText(this, "Invalid URL", Toast.LENGTH_SHORT).show();
+                llmlinkslot.setError("Invalid URL");
                 return;
             }
             String provider=detectProvider(llmlink);
+            if ((provider.equals("lmstudio") )) {
+
+                if (!llmlink.contains("/v1/chat/completions")) {
+
+                    if (llmlink.endsWith("/")) {
+                        llmlink += "v1/chat/completions";
+                    } else {
+                        llmlink += "/v1/chat/completions";
+                    }
+
+                    llmlinkslot.setText(llmlink);
+                }
+            }
             String llmapi = llmapislot.getText().toString().trim();
 
             if (llmapi.isEmpty() &&
                     !provider.equals("lmstudio") &&
                     !provider.equals("ollama")) {
-                Toast.makeText(this, "API key is required", Toast.LENGTH_SHORT).show();
+                llmapislot.setError("API key required");
                 return;
             }
-            String api = llmapislot.getText().toString();
+            SharedPreferences prefs = getSharedPreferences("LLMSettings", MODE_PRIVATE);
+            SharedPreferences.Editor editor = prefs.edit();
+
+            editor.putString("llm_link", llmlink);
+            editor.putString("llm_api", llmapi);
+
+            editor.apply();
+            Toast.makeText(this, "Settings saved", Toast.LENGTH_SHORT).show();
+
+            Intent intent = new Intent(Settings.this, MainActivity.class);
+            startActivity(intent);
+            finish();
         });
     }
 }
