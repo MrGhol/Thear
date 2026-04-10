@@ -38,4 +38,5 @@
             android:text="Result will appear here" />
 
     </LinearLayout>
+
 </androidx.constraintlayout.widget.ConstraintLayout>
