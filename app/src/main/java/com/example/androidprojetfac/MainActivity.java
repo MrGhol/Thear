@@ -2,8 +2,10 @@ package com.example.androidprojetfac;
 
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
+import android.speech.RecognizerIntent;
 import android.widget.*;
 import androidx.appcompat.app.AppCompatActivity;
 
@@ -15,6 +17,7 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.ArrayList;
 
 public class MainActivity extends AppCompatActivity {
 
@@ -22,6 +25,8 @@ public class MainActivity extends AppCompatActivity {
     Button runBtn;
     TextView resultText;
     Button settingsBtn;
+
+    Button voiceBtn;
 
     String llmLink;
     String llmApi;
@@ -40,12 +45,52 @@ public class MainActivity extends AppCompatActivity {
         runBtn = findViewById(R.id.runBtn);
         settingsBtn = findViewById(R.id.stbtn);
         resultText = findViewById(R.id.resultText);
+        voiceBtn = findViewById(R.id.voiceBtn);
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+
+            requestPermissions(
+                    new String[]{android.Manifest.permission.RECORD_AUDIO},
+                    1
+            );
+        }
+
+        voiceBtn.setOnClickListener(v -> startVoiceInput());
 
         runBtn.setOnClickListener(v -> sendToLLM());
         settingsBtn.setOnClickListener(v -> {
             Intent intent = new Intent(MainActivity.this, Settings.class);
             startActivity(intent);
         });
+    }
+    private void startVoiceInput() {
+        Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak now");
+
+        try {
+            startActivityForResult(intent, 1);
+        } catch (Exception e) {
+            Toast.makeText(this, "Voice not supported", Toast.LENGTH_SHORT).show();
+        }
+    }
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+
+        if (requestCode == 1 && resultCode == RESULT_OK && data != null) {
+
+            ArrayList<String> result =
+                    data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+
+            if (result != null && !result.isEmpty()) {
+                String spokenText = result.get(0);
+
+                input.setText(spokenText);
+                sendToLLM();
+            }
+        }
     }
     private void sendToLLM() {
         String systemPrompt =
