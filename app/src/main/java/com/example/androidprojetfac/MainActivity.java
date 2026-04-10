@@ -7,6 +7,7 @@ import android.os.Bundle;
 import android.widget.*;
 import androidx.appcompat.app.AppCompatActivity;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
@@ -58,7 +59,9 @@ public class MainActivity extends AppCompatActivity {
                         "- value must be the relevant data.\n" +
                         "- If unclear, return: {\"action\":\"unknown\",\"value\":\"\"}";
 
-        String cmd = input.getText().toString().trim();
+        String cmd = input.getText().toString()
+                .replace("\"", "\\\"")
+                .trim();
 
         if (cmd.isEmpty()) {
             Toast.makeText(this, "Enter a command", Toast.LENGTH_SHORT).show();
@@ -81,22 +84,49 @@ public class MainActivity extends AppCompatActivity {
 
                 conn.setDoOutput(true);
 
-                String json = "{\n" +
-                        "\"model\": \"qwen/qwen3.5-9b\",\n" +
-                        "\"messages\": [\n" +
-                        "{\"role\":\"system\",\"content\":\"" + systemPrompt + "\"},\n" +
-                        "{\"role\":\"user\",\"content\":\"" + cmd + "\"}\n" +
-                        "]\n" +
-                        "}";
+                //json
+
+                JSONObject body = new JSONObject();
+
+                body.put("model", "qwen/qwen3.5-9b");
+
+                JSONArray messages = new JSONArray();
+
+                JSONObject sys = new JSONObject();
+                sys.put("role", "system");
+                sys.put("content", systemPrompt);
+
+                JSONObject user = new JSONObject();
+                user.put("role", "user");
+                user.put("content", input.getText().toString());
+
+                messages.put(sys);
+                messages.put(user);
+
+                body.put("messages", messages);
+
+                String json = body.toString();
 
                 OutputStream os = conn.getOutputStream();
                 os.write(json.getBytes());
                 os.flush();
                 os.close();
 
-                BufferedReader br = new BufferedReader(
-                        new InputStreamReader(conn.getInputStream())
-                );
+                int code = conn.getResponseCode();
+
+                BufferedReader br;
+
+                if (code >= 200 && code < 300) {
+                    // success response
+                    br = new BufferedReader(
+                            new InputStreamReader(conn.getInputStream())
+                    );
+                } else {
+                    // error response
+                    br = new BufferedReader(
+                            new InputStreamReader(conn.getErrorStream())
+                    );
+                }
 
                 StringBuilder response = new StringBuilder();
                 String line;
@@ -121,7 +151,7 @@ public class MainActivity extends AppCompatActivity {
     private void handleLLMResponse(String response) {
         try {
             JSONObject json = new JSONObject(response);
-
+            resultText.setText(response);
             String content = json
                     .getJSONArray("choices")
                     .getJSONObject(0)
@@ -142,7 +172,7 @@ public class MainActivity extends AppCompatActivity {
             executeAction(action, value);
 
         } catch (Exception e) {
-            resultText.setText("Parse error");
+            //resultText.setText("Parse error");
             e.printStackTrace();
         }
     }
