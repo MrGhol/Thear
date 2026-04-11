@@ -75,6 +75,27 @@ public class MainActivity extends AppCompatActivity {
                         result == TextToSpeech.LANG_NOT_SUPPORTED) {
                     ttsReady = false;
                 } else {
+
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP) {
+                        android.media.AudioAttributes attrs = new android.media.AudioAttributes.Builder()
+                                .setUsage(android.media.AudioAttributes.USAGE_ASSISTANT)
+                                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build();
+
+                        tts.setAudioAttributes(attrs);
+
+                        for (android.speech.tts.Voice voice : tts.getVoices()) {
+                            android.util.Log.d("TTS", "Voice: " + voice.getName() + " | " + voice.getLocale());
+
+                            if (voice.getLocale().toString().equals("en_US")) {
+                                tts.setVoice(voice);
+                                break;
+                            }
+                        }
+                    }
+
+                    tts.setSpeechRate(0.9f);
+                    tts.setPitch(1.05f);
                     ttsReady = true;
                 }
             } else {
@@ -113,16 +134,31 @@ public class MainActivity extends AppCompatActivity {
     }
     private void sendToLLM() {
         String systemPrompt =
-                "You are a command parser. " +
-                        "Convert user input into a JSON object with EXACTLY this format:\n" +
+                "You are an intelligent assistant with a calm, precise, and refined tone similar to Jarvis. " +
+                        "You can either execute commands or respond conversationally.\n\n" +
+
+                        "Always respond using EXACTLY this JSON format:\n" +
                         "{\"action\":\"<action>\",\"value\":\"<value>\",\"message\":\"<message>\"}\n\n" +
+
                         "Rules:\n" +
                         "- Output ONLY JSON. No explanations.\n" +
                         "- No markdown, no ```.\n" +
-                        "- action must be one of: call, map, share.\n" +
-                        "- value must be the relevant data.\n" +
-                        "- message must be a short human-readable confirmation.\n" +
-                        "- If unclear, return: {\"action\":\"unknown\",\"value\":\"\",\"message\":\"I didn't understand\"}";
+
+                        "- If the user input clearly matches a command:\n" +
+                        "  - action must be one of: call, map, share.\n" +
+                        "  - value must contain the relevant parameter.\n" +
+                        "  - message must be a short, natural confirmation.\n" +
+
+                        "- If the user input does NOT match any command:\n" +
+                        "  - action must be \"none\".\n" +
+                        "  - value must be \"\".\n" +
+                        "  - message must be a helpful, natural, intelligent response.\n" +
+
+                        "- Keep responses concise and composed. No long paragraphs.\n" +
+                        "- Maintain a polite, slightly sophisticated tone.\n" +
+
+                        "- If the input is unclear:\n" +
+                        "  {\"action\":\"unknown\",\"value\":\"\",\"message\":\"I'm afraid I didn't quite understand.\"}";
 
         String cmd = input.getText().toString()
                 .replace("\"", "\\\"")
@@ -216,7 +252,7 @@ public class MainActivity extends AppCompatActivity {
     private void handleLLMResponse(String response) {
         try {
             JSONObject json = new JSONObject(response);
-            resultText.setText(response);
+            //resultText.setText(response);
             String content = json
                     .getJSONArray("choices")
                     .getJSONObject(0)
@@ -235,7 +271,9 @@ public class MainActivity extends AppCompatActivity {
             //resultText.setText(action + " → " + value);
             String message = result.getString("message");
             resultText.setText(message);
-            speakFromResultText();
+            if (!action.equals("unknown")) {
+                speakFromResultText();
+            }
 
             executeAction(action, value);
 
@@ -270,13 +308,22 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
     }
+    private String preprocessForSpeech(String text) {
+        return text
+                .replace("...", ".")
+                .replace("  ", " ")
+                .replace("\n", ". ")
+                .trim();
+    }
     private void speakFromResultText() {
         if (!ttsReady) return;
 
         String text = resultText.getText().toString();
-
         if (text == null || text.trim().isEmpty()) return;
 
+        text = preprocessForSpeech(text);
+
+        tts.stop();
         tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "RESULT_TEXT");
     }
     @Override
