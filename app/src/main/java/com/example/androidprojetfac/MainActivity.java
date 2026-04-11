@@ -6,6 +6,7 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.speech.RecognizerIntent;
+import android.speech.tts.TextToSpeech;
 import android.widget.*;
 import androidx.appcompat.app.AppCompatActivity;
 
@@ -18,6 +19,7 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
+import java.util.Locale;
 
 public class MainActivity extends AppCompatActivity {
 
@@ -30,6 +32,9 @@ public class MainActivity extends AppCompatActivity {
 
     String llmLink;
     String llmApi;
+
+    private TextToSpeech tts;
+    private boolean ttsReady = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -61,6 +66,20 @@ public class MainActivity extends AppCompatActivity {
         settingsBtn.setOnClickListener(v -> {
             Intent intent = new Intent(MainActivity.this, Settings.class);
             startActivity(intent);
+        });
+        tts = new TextToSpeech(this, status -> {
+            if (status == TextToSpeech.SUCCESS) {
+                int result = tts.setLanguage(Locale.US);
+
+                if (result == TextToSpeech.LANG_MISSING_DATA ||
+                        result == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    ttsReady = false;
+                } else {
+                    ttsReady = true;
+                }
+            } else {
+                ttsReady = false;
+            }
         });
     }
     private void startVoiceInput() {
@@ -216,6 +235,7 @@ public class MainActivity extends AppCompatActivity {
             //resultText.setText(action + " → " + value);
             String message = result.getString("message");
             resultText.setText(message);
+            speakFromResultText();
 
             executeAction(action, value);
 
@@ -249,5 +269,22 @@ public class MainActivity extends AppCompatActivity {
             resultText.setText("Unknown command");
             return;
         }
+    }
+    private void speakFromResultText() {
+        if (!ttsReady) return;
+
+        String text = resultText.getText().toString();
+
+        if (text == null || text.trim().isEmpty()) return;
+
+        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "RESULT_TEXT");
+    }
+    @Override
+    protected void onDestroy() {
+        if (tts != null) {
+            tts.stop();
+            tts.shutdown();
+        }
+        super.onDestroy();
     }
 }
