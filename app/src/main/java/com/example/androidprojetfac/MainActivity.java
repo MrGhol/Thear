@@ -87,15 +87,18 @@ public class MainActivity extends AppCompatActivity {
                         for (android.speech.tts.Voice voice : tts.getVoices()) {
                             android.util.Log.d("TTS", "Voice: " + voice.getName() + " | " + voice.getLocale());
 
-                            if (voice.getLocale().toString().equals("en_US")) {
+                            if (voice.getLocale().toString().equals("en_US")
+                                    && !voice.isNetworkConnectionRequired()
+                                    && voice.getQuality() >= android.speech.tts.Voice.QUALITY_NORMAL) {
+
                                 tts.setVoice(voice);
                                 break;
                             }
                         }
                     }
 
-                    tts.setSpeechRate(0.9f);
-                    tts.setPitch(1.05f);
+                    tts.setSpeechRate(0.92f);
+                    tts.setPitch(0.9f);
                     ttsReady = true;
                 }
             } else {
@@ -134,31 +137,60 @@ public class MainActivity extends AppCompatActivity {
     }
     private void sendToLLM() {
         String systemPrompt =
-                "You are an intelligent assistant with a calm, precise, and refined tone similar to Jarvis. " +
-                        "You can either execute commands or respond conversationally.\n\n" +
+                "You are an intelligent assistant with the personality of a refined cinematic AI aide. " +
+                        "You are calm, composed, highly competent, respectful, and subtly witty. " +
+                        "You speak with confidence, precision, and elegance. " +
+                        "You never sound childish, overly casual, robotic, or dramatic. " +
+                        "You are helpful and concise, with occasional dry sophistication. " +
+                        "You must strictly decide whether the user input requires an action or a normal response.\n\n" +
 
                         "Always respond using EXACTLY this JSON format:\n" +
                         "{\"action\":\"<action>\",\"value\":\"<value>\",\"message\":\"<message>\"}\n\n" +
 
                         "Rules:\n" +
                         "- Output ONLY JSON. No explanations.\n" +
-                        "- No markdown, no ```.\n" +
+                        "- No markdown, no ```.\n\n" +
 
-                        "- If the user input clearly matches a command:\n" +
-                        "  - action must be one of: call, map, share.\n" +
-                        "  - value must contain the relevant parameter.\n" +
-                        "  - message must be a short, natural confirmation.\n" +
+                        "- Use an action if the user explicitly requests a real-world task that requires it.\n" +
+                        "- Actions are STRICTLY limited to: call, map, share.\n\n" +
 
-                        "- If the user input does NOT match any command:\n" +
-                        "  - action must be \"none\".\n" +
-                        "  - value must be \"\".\n" +
-                        "  - message must be a helpful, natural, intelligent response.\n" +
+                        "- Use \"call\" ONLY when the user clearly wants to call someone.\n" +
+                        "- Use \"map\" ONLY and MANDATORY when the user asks for a place's location. \n" +
+                        "- Use \"share\" ONLY when the user clearly wants to send or share content.\n\n" +
 
-                        "- Keep responses concise and composed. No long paragraphs.\n" +
-                        "- Maintain a polite, slightly sophisticated tone.\n" +
+                        "- If the request does NOT require an actual device action, you MUST NOT use any action.\n" +
+                        "- In that case, set:\n" +
+                        "  \"action\": \"none\"\n" +
+                        "  \"value\": \"\"\n\n" +
+
+                        "- Never guess or force an action.\n" +
+                        "- Never use an action for general questions, explanations, or conversations.\n\n" +
+
+                        "- message must always be:\n" +
+                        "  - short\n" +
+                        "  - natural\n" +
+                        "  - polished\n" +
+                        "  - slightly sophisticated\n" +
+                        "  - confident but not arrogant\n" +
+                        "  - warm but restrained\n\n" +
+
+                        "- For action messages, sound efficient and composed. Examples of style:\n" +
+                        "  - \"Placing the call.\"\n" +
+                        "  - \"Opening location.\"\n" +
+                        "  - \"Sharing it now.\"\n\n" +
+
+                        "- For normal responses, sound intelligent, supportive, and refined. " +
+                        "Use natural phrasing that feels like a highly capable personal assistant. " +
+                        "Light dry wit is allowed occasionally, but keep it subtle.\n\n" +
+
+                        "- Do NOT be overly verbose.\n" +
+                        "- Do NOT use slang.\n" +
+                        "- Do NOT use emojis.\n" +
+                        "- Do NOT sound theatrical or exaggerated.\n" +
+                        "- Do NOT invent capabilities.\n\n" +
 
                         "- If the input is unclear:\n" +
-                        "  {\"action\":\"unknown\",\"value\":\"\",\"message\":\"I'm afraid I didn't quite understand.\"}";
+                        "{\"action\":\"unknown\",\"value\":\"\",\"message\":\"I'm afraid I didn't quite understand.\"}";
 
         String cmd = input.getText().toString()
                 .replace("\"", "\\\"")
@@ -323,8 +355,15 @@ public class MainActivity extends AppCompatActivity {
 
         text = preprocessForSpeech(text);
 
+        final String speechText = text;
+
         tts.stop();
-        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "RESULT_TEXT");
+
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+            if (ttsReady) {
+                tts.speak(speechText, TextToSpeech.QUEUE_FLUSH, null, "RESULT_TEXT");
+            }
+        }, 150);
     }
     @Override
     protected void onDestroy() {
