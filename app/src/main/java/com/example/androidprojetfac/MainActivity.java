@@ -35,6 +35,10 @@ public class MainActivity extends AppCompatActivity {
 
     private TextToSpeech tts;
     private boolean ttsReady = false;
+    private static final int REQ_RECORD_AUDIO = 100;
+    private static final int REQ_SPEECH = 101;
+
+    private boolean isRequestInProgress = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -56,7 +60,7 @@ public class MainActivity extends AppCompatActivity {
 
             requestPermissions(
                     new String[]{android.Manifest.permission.RECORD_AUDIO},
-                    1
+                    REQ_RECORD_AUDIO
             );
         }
 
@@ -113,7 +117,7 @@ public class MainActivity extends AppCompatActivity {
         intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak now");
 
         try {
-            startActivityForResult(intent, 1);
+            startActivityForResult(intent, REQ_SPEECH);
         } catch (Exception e) {
             Toast.makeText(this, "Voice not supported", Toast.LENGTH_SHORT).show();
         }
@@ -122,7 +126,7 @@ public class MainActivity extends AppCompatActivity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
 
-        if (requestCode == 1 && resultCode == RESULT_OK && data != null) {
+        if (requestCode == REQ_SPEECH && resultCode == RESULT_OK && data != null) {
 
             ArrayList<String> result =
                     data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
@@ -135,62 +139,70 @@ public class MainActivity extends AppCompatActivity {
             }
         }
     }
+    private void setRequestInProgress(boolean inProgress) {
+        isRequestInProgress = inProgress;
+        runBtn.setEnabled(!inProgress);
+        voiceBtn.setEnabled(!inProgress);
+    }
+    private String getSystemPrompt(){
+            return ("You are an intelligent assistant with the personality of a refined cinematic AI aide. " +
+                    "You are calm, composed, highly competent, respectful, and subtly witty. " +
+                    "You speak with confidence, precision, and elegance. " +
+                    "You never sound childish, overly casual, robotic, or dramatic. " +
+                    "You are helpful and concise, with occasional dry sophistication. " +
+                    "You must strictly decide whether the user input requires an action or a normal response.\n\n" +
+
+                    "Always respond using EXACTLY this JSON format:\n" +
+                    "{\"action\":\"<action>\",\"value\":\"<value>\",\"message\":\"<message>\"}\n\n" +
+
+                    "Rules:\n" +
+                    "- Output ONLY JSON. No explanations.\n" +
+                    "- No markdown, no ```.\n\n" +
+
+                    "- Use an action if the user explicitly requests a real-world task that requires it.\n" +
+                    "- Actions are STRICTLY limited to: call, map, share.\n\n" +
+
+                    "- Use \"call\" ONLY when the user clearly wants to call someone.\n" +
+                    "- Use \"map\" ONLY and MANDATORY when the user asks for a place's location. \n" +
+                    "- Use \"share\" ONLY when the user clearly wants to send or share content.\n\n" +
+
+                    "- If the request does NOT require an actual device action, you MUST NOT use any action.\n" +
+                    "- In that case, set:\n" +
+                    "  \"action\": \"none\"\n" +
+                    "  \"value\": \"\"\n\n" +
+
+                    "- Never guess or force an action.\n" +
+                    "- Never use an action for general questions, explanations, or conversations.\n\n" +
+
+                    "- message must always be:\n" +
+                    "  - short\n" +
+                    "  - natural\n" +
+                    "  - polished\n" +
+                    "  - slightly sophisticated\n" +
+                    "  - confident but not arrogant\n" +
+                    "  - warm but restrained\n\n" +
+
+                    "- For action messages, sound efficient and composed. Examples of style:\n" +
+                    "  - \"Placing the call.\"\n" +
+                    "  - \"Opening location.\"\n" +
+                    "  - \"Sharing it now.\"\n\n" +
+
+                    "- For normal responses, sound intelligent, supportive, and refined. " +
+                    "Use natural phrasing that feels like a highly capable personal assistant. " +
+                    "Light dry wit is allowed occasionally, but keep it subtle.\n\n" +
+
+                    "- Do NOT be overly verbose.\n" +
+                    "- Do NOT use slang.\n" +
+                    "- Do NOT use emojis.\n" +
+                    "- Do NOT sound theatrical or exaggerated.\n" +
+                    "- Do NOT invent capabilities.\n\n" +
+
+                    "- If the input is unclear:\n" +
+                    "{\"action\":\"unknown\",\"value\":\"\",\"message\":\"I'm afraid I didn't quite understand.\"}");}
     private void sendToLLM() {
-        String systemPrompt =
-                "You are an intelligent assistant with the personality of a refined cinematic AI aide. " +
-                        "You are calm, composed, highly competent, respectful, and subtly witty. " +
-                        "You speak with confidence, precision, and elegance. " +
-                        "You never sound childish, overly casual, robotic, or dramatic. " +
-                        "You are helpful and concise, with occasional dry sophistication. " +
-                        "You must strictly decide whether the user input requires an action or a normal response.\n\n" +
-
-                        "Always respond using EXACTLY this JSON format:\n" +
-                        "{\"action\":\"<action>\",\"value\":\"<value>\",\"message\":\"<message>\"}\n\n" +
-
-                        "Rules:\n" +
-                        "- Output ONLY JSON. No explanations.\n" +
-                        "- No markdown, no ```.\n\n" +
-
-                        "- Use an action if the user explicitly requests a real-world task that requires it.\n" +
-                        "- Actions are STRICTLY limited to: call, map, share.\n\n" +
-
-                        "- Use \"call\" ONLY when the user clearly wants to call someone.\n" +
-                        "- Use \"map\" ONLY and MANDATORY when the user asks for a place's location. \n" +
-                        "- Use \"share\" ONLY when the user clearly wants to send or share content.\n\n" +
-
-                        "- If the request does NOT require an actual device action, you MUST NOT use any action.\n" +
-                        "- In that case, set:\n" +
-                        "  \"action\": \"none\"\n" +
-                        "  \"value\": \"\"\n\n" +
-
-                        "- Never guess or force an action.\n" +
-                        "- Never use an action for general questions, explanations, or conversations.\n\n" +
-
-                        "- message must always be:\n" +
-                        "  - short\n" +
-                        "  - natural\n" +
-                        "  - polished\n" +
-                        "  - slightly sophisticated\n" +
-                        "  - confident but not arrogant\n" +
-                        "  - warm but restrained\n\n" +
-
-                        "- For action messages, sound efficient and composed. Examples of style:\n" +
-                        "  - \"Placing the call.\"\n" +
-                        "  - \"Opening location.\"\n" +
-                        "  - \"Sharing it now.\"\n\n" +
-
-                        "- For normal responses, sound intelligent, supportive, and refined. " +
-                        "Use natural phrasing that feels like a highly capable personal assistant. " +
-                        "Light dry wit is allowed occasionally, but keep it subtle.\n\n" +
-
-                        "- Do NOT be overly verbose.\n" +
-                        "- Do NOT use slang.\n" +
-                        "- Do NOT use emojis.\n" +
-                        "- Do NOT sound theatrical or exaggerated.\n" +
-                        "- Do NOT invent capabilities.\n\n" +
-
-                        "- If the input is unclear:\n" +
-                        "{\"action\":\"unknown\",\"value\":\"\",\"message\":\"I'm afraid I didn't quite understand.\"}";
+        if (isRequestInProgress) return;
+        setRequestInProgress(true);
+        String systemPrompt = getSystemPrompt();
 
         String cmd = input.getText().toString()
                 .replace("\"", "\\\"")
@@ -270,13 +282,18 @@ public class MainActivity extends AppCompatActivity {
 
                 br.close();
 
-                runOnUiThread(() -> handleLLMResponse(response.toString()));
+                runOnUiThread(() -> {
+                    setRequestInProgress(false);
+                    handleLLMResponse(response.toString());
+                });
 
             } catch (Exception e) {
                 e.printStackTrace();
 
-                runOnUiThread(() ->
-                        resultText.setText("Error: " + e.toString()));
+                runOnUiThread(() -> {
+                    setRequestInProgress(false);
+                    resultText.setText("Network error: " + e.getMessage());
+                });
             }
         }).start();
     }
@@ -310,8 +327,9 @@ public class MainActivity extends AppCompatActivity {
             executeAction(action, value);
 
         } catch (Exception e) {
-            //resultText.setText("Parse error");
             e.printStackTrace();
+            resultText.setText("Response parse error");
+            Toast.makeText(this, "The assistant returned an invalid response", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -334,6 +352,9 @@ public class MainActivity extends AppCompatActivity {
             intent.setType("text/plain");
             intent.putExtra(Intent.EXTRA_TEXT, value);
             startActivity(Intent.createChooser(intent, "Share via"));
+        }
+        else if (action.equals("none")) {
+            return;
         }
         else if (action.equals("unknown")) {
             resultText.setText("Unknown command");
