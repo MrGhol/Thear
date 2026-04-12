@@ -10,14 +10,6 @@ import android.speech.tts.TextToSpeech;
 import android.widget.*;
 import androidx.appcompat.app.AppCompatActivity;
 
-import org.json.JSONArray;
-import org.json.JSONObject;
-
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.util.ArrayList;
 import java.util.Locale;
 
@@ -30,8 +22,7 @@ public class MainActivity extends AppCompatActivity {
 
     Button voiceBtn;
 
-    String llmLink;
-    String llmApi;
+
 
     private TextToSpeech tts;
     private boolean ttsReady = false;
@@ -39,16 +30,16 @@ public class MainActivity extends AppCompatActivity {
     private static final int REQ_SPEECH = 101;
 
     private boolean isRequestInProgress = false;
+    Button startServiceBtn;
+    Button stopServiceBtn;
+    private AssistantCore assistantCore;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
-        SharedPreferences prefs = getSharedPreferences("LLMSettings", MODE_PRIVATE);
-
-        llmLink = prefs.getString("llm_link", "");
-        llmApi  = prefs.getString("llm_api", "");
+        assistantCore = new AssistantCore(this);
 
         input = findViewById(R.id.input);
         runBtn = findViewById(R.id.runBtn);
@@ -109,6 +100,21 @@ public class MainActivity extends AppCompatActivity {
                 ttsReady = false;
             }
         });
+        startServiceBtn = findViewById(R.id.startServiceBtn);
+        startServiceBtn.setOnClickListener(v -> {
+            Intent serviceIntent = new Intent(MainActivity.this, VoiceAssistantService.class);
+
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                startForegroundService(serviceIntent);
+            } else {
+                startService(serviceIntent);
+            }
+        });
+        stopServiceBtn = findViewById(R.id.stopServiceBtn);
+        stopServiceBtn.setOnClickListener(v -> {
+            Intent serviceIntent = new Intent(MainActivity.this, VoiceAssistantService.class);
+            stopService(serviceIntent);
+        });
     }
     private void startVoiceInput() {
         Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
@@ -120,6 +126,16 @@ public class MainActivity extends AppCompatActivity {
             startActivityForResult(intent, REQ_SPEECH);
         } catch (Exception e) {
             Toast.makeText(this, "Voice not supported", Toast.LENGTH_SHORT).show();
+        }
+    }
+    private void sendCommandToService(String text) {
+        Intent serviceIntent = new Intent(MainActivity.this, VoiceAssistantService.class);
+        serviceIntent.putExtra("command_text", text);
+
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            startForegroundService(serviceIntent);
+        } else {
+            startService(serviceIntent);
         }
     }
     @Override
@@ -144,194 +160,48 @@ public class MainActivity extends AppCompatActivity {
         runBtn.setEnabled(!inProgress);
         voiceBtn.setEnabled(!inProgress);
     }
-    private String getSystemPrompt(){
-            return ("You are an intelligent assistant with the personality of a refined cinematic AI aide. " +
-                    "You are calm, composed, highly competent, respectful, and subtly witty. " +
-                    "You speak with confidence, precision, and elegance. " +
-                    "You never sound childish, overly casual, robotic, or dramatic. " +
-                    "You are helpful and concise, with occasional dry sophistication. " +
-                    "You must strictly decide whether the user input requires an action or a normal response.\n\n" +
-
-                    "Always respond using EXACTLY this JSON format:\n" +
-                    "{\"action\":\"<action>\",\"value\":\"<value>\",\"message\":\"<message>\"}\n\n" +
-
-                    "Rules:\n" +
-                    "- Output ONLY JSON. No explanations.\n" +
-                    "- No markdown, no ```.\n\n" +
-
-                    "- Use an action if the user explicitly requests a real-world task that requires it.\n" +
-                    "- Actions are STRICTLY limited to: call, map, share.\n\n" +
-
-                    "- Use \"call\" ONLY when the user clearly wants to call someone.\n" +
-                    "- Use \"map\" ONLY and MANDATORY when the user asks for a place's location. \n" +
-                    "- Use \"share\" ONLY when the user clearly wants to send or share content.\n\n" +
-
-                    "- If the request does NOT require an actual device action, you MUST NOT use any action.\n" +
-                    "- In that case, set:\n" +
-                    "  \"action\": \"none\"\n" +
-                    "  \"value\": \"\"\n\n" +
-
-                    "- Never guess or force an action.\n" +
-                    "- Never use an action for general questions, explanations, or conversations.\n\n" +
-
-                    "- message must always be:\n" +
-                    "  - short\n" +
-                    "  - natural\n" +
-                    "  - polished\n" +
-                    "  - slightly sophisticated\n" +
-                    "  - confident but not arrogant\n" +
-                    "  - warm but restrained\n\n" +
-
-                    "- For action messages, sound efficient and composed. Examples of style:\n" +
-                    "  - \"Placing the call.\"\n" +
-                    "  - \"Opening location.\"\n" +
-                    "  - \"Sharing it now.\"\n\n" +
-
-                    "- For normal responses, sound intelligent, supportive, and refined. " +
-                    "Use natural phrasing that feels like a highly capable personal assistant. " +
-                    "Light dry wit is allowed occasionally, but keep it subtle.\n\n" +
-
-                    "- Do NOT be overly verbose.\n" +
-                    "- Do NOT use slang.\n" +
-                    "- Do NOT use emojis.\n" +
-                    "- Do NOT sound theatrical or exaggerated.\n" +
-                    "- Do NOT invent capabilities.\n\n" +
-
-                    "- If the input is unclear:\n" +
-                    "{\"action\":\"unknown\",\"value\":\"\",\"message\":\"I'm afraid I didn't quite understand.\"}");}
     private void sendToLLM() {
         if (isRequestInProgress) return;
         setRequestInProgress(true);
-        String systemPrompt = getSystemPrompt();
 
-        String cmd = input.getText().toString()
-                .replace("\"", "\\\"")
-                .trim();
+        String cmd = input.getText().toString().trim();
 
         if (cmd.isEmpty()) {
+            setRequestInProgress(false);
             Toast.makeText(this, "Enter a command", Toast.LENGTH_SHORT).show();
             return;
         }
 
         resultText.setText("Thinking...");
 
-        new Thread(() -> {
-            try {
-                URL url = new URL(llmLink);
-                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-
-                conn.setRequestMethod("POST");
-                conn.setRequestProperty("Content-Type", "application/json");
-
-                if (!llmApi.isEmpty()) {
-                    conn.setRequestProperty("Authorization", "Bearer " + llmApi);
-                }
-
-                conn.setDoOutput(true);
-
-                //json
-
-                JSONObject body = new JSONObject();
-
-                body.put("model", "qwen/qwen3.5-9b");
-
-                JSONArray messages = new JSONArray();
-
-                JSONObject sys = new JSONObject();
-                sys.put("role", "system");
-                sys.put("content", systemPrompt);
-
-                JSONObject user = new JSONObject();
-                user.put("role", "user");
-                user.put("content", input.getText().toString());
-
-                messages.put(sys);
-                messages.put(user);
-
-                body.put("messages", messages);
-
-                String json = body.toString();
-
-                OutputStream os = conn.getOutputStream();
-                os.write(json.getBytes());
-                os.flush();
-                os.close();
-
-                int code = conn.getResponseCode();
-
-                BufferedReader br;
-
-                if (code >= 200 && code < 300) {
-                    // success response
-                    br = new BufferedReader(
-                            new InputStreamReader(conn.getInputStream())
-                    );
-                } else {
-                    // error response
-                    br = new BufferedReader(
-                            new InputStreamReader(conn.getErrorStream())
-                    );
-                }
-
-                StringBuilder response = new StringBuilder();
-                String line;
-
-                while ((line = br.readLine()) != null) {
-                    response.append(line);
-                }
-
-                br.close();
-
+        assistantCore.process(cmd, new AssistantCore.AssistantCallback() {
+            @Override
+            public void onSuccess(AssistantCore.AssistantResult result) {
                 runOnUiThread(() -> {
                     setRequestInProgress(false);
-                    handleLLMResponse(response.toString());
+
+                    resultText.setText(result.message);
+
+                    if (!result.action.equals("unknown")) {
+                        speakFromResultText();
+                    }
+
+                    executeAction(result.action, result.value);
                 });
+            }
 
-            } catch (Exception e) {
-                e.printStackTrace();
-
+            @Override
+            public void onError(String error) {
                 runOnUiThread(() -> {
                     setRequestInProgress(false);
-                    resultText.setText("Network error: " + e.getMessage());
+                    resultText.setText("Network error: " + error);
+                    Toast.makeText(MainActivity.this, "Assistant request failed", Toast.LENGTH_SHORT).show();
                 });
             }
-        }).start();
+        });
     }
 
-    private void handleLLMResponse(String response) {
-        try {
-            JSONObject json = new JSONObject(response);
-            //resultText.setText(response);
-            String content = json
-                    .getJSONArray("choices")
-                    .getJSONObject(0)
-                    .getJSONObject("message")
-                    .getString("content");
 
-            content = content.replace("```json", "")
-                    .replace("```", "")
-                    .trim();
-
-            JSONObject result = new JSONObject(content);
-
-            String action = result.getString("action");
-            String value = result.getString("value");
-
-            //resultText.setText(action + " → " + value);
-            String message = result.getString("message");
-            resultText.setText(message);
-            if (!action.equals("unknown")) {
-                speakFromResultText();
-            }
-
-            executeAction(action, value);
-
-        } catch (Exception e) {
-            e.printStackTrace();
-            resultText.setText("Response parse error");
-            Toast.makeText(this, "The assistant returned an invalid response", Toast.LENGTH_SHORT).show();
-        }
-    }
 
     private void executeAction(String action, String value) {
 
