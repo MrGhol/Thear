@@ -81,7 +81,7 @@
         android:id="@+id/stopServiceBtn"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="Start Assistant Service"
+        android:text="Stop Assistant Service"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintHorizontal_bias="0.497"
