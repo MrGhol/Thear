@@ -6,11 +6,18 @@ import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Intent;
 import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
 import android.speech.tts.TextToSpeech;
 
 import androidx.core.app.NotificationCompat;
 
+import java.util.ArrayList;
 import java.util.Locale;
 
 public class VoiceAssistantService extends Service {
@@ -21,6 +28,12 @@ public class VoiceAssistantService extends Service {
     private TextToSpeech tts;
     private boolean ttsReady = false;
     private AssistantCore assistantCore;
+
+    private static final String ACTION_START_LISTENING = "ACTION_START_LISTENING";
+
+    private SpeechRecognizer speechRecognizer;
+    private Intent speechRecognizerIntent;
+    private boolean isListening = false;
 
 
     @Override
@@ -42,7 +55,101 @@ public class VoiceAssistantService extends Service {
             }
         });
         assistantCore = new AssistantCore(this);
+        if (SpeechRecognizer.isRecognitionAvailable(this)) {
+            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this);
 
+            speechRecognizer.setRecognitionListener(new RecognitionListener() {
+                @Override
+                public void onReadyForSpeech(Bundle params) {
+                    broadcastStatus("Listening...");
+                }
+
+                @Override
+                public void onBeginningOfSpeech() {
+                }
+
+                @Override
+                public void onRmsChanged(float rmsdB) {
+                }
+
+                @Override
+                public void onBufferReceived(byte[] buffer) {
+                }
+
+                @Override
+                public void onEndOfSpeech() {
+                    broadcastStatus("Processing...");
+                }
+
+                @Override
+                public void onError(int error) {
+                    isListening = false;
+                    broadcastStatus("Listening error: " + error);
+                }
+
+                @Override
+                public void onResults(Bundle results) {
+                    isListening = false;
+
+                    ArrayList<String> matches =
+                            results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+
+                    if (matches != null && !matches.isEmpty()) {
+                        String spokenText = matches.get(0);
+                        Intent updateIntent = new Intent("ASSISTANT_UPDATE");
+                        updateIntent.putExtra("message", "Heard: " + spokenText);
+                        sendBroadcast(updateIntent);
+                        processCommand(spokenText);
+
+                        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                            startVoiceInput();
+                        }, 800);
+                    } else {
+                        broadcastStatus("No speech detected");
+                    }
+                }
+
+                @Override
+                public void onPartialResults(Bundle partialResults) {
+                }
+
+                @Override
+                public void onEvent(int eventType, Bundle params) {
+                }
+            });
+
+            speechRecognizerIntent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            speechRecognizerIntent.putExtra(
+                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+            );
+            speechRecognizerIntent.putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak now");
+        }
+
+    }
+    private void startVoiceInput() {
+        if (speechRecognizer == null) {
+            broadcastStatus("Speech recognition not available");
+            return;
+        }
+
+        if (isListening) return;
+
+        isListening = true;
+
+        new Handler(Looper.getMainLooper()).post(() -> {
+            try {
+                speechRecognizer.startListening(speechRecognizerIntent);
+            } catch (Exception e) {
+                isListening = false;
+                broadcastStatus("Voice start failed");
+            }
+        });
+    }
+    private void broadcastStatus(String message) {
+        Intent updateIntent = new Intent("ASSISTANT_UPDATE");
+        updateIntent.putExtra("message", message);
+        sendBroadcast(updateIntent);
     }
 
     @Override
@@ -56,12 +163,17 @@ public class VoiceAssistantService extends Service {
 
         startForeground(NOTIFICATION_ID, notification);
 
+        String action = null;
         String commandText = null;
+
         if (intent != null) {
+            action = intent.getAction();
             commandText = intent.getStringExtra("command_text");
         }
 
-        if (commandText != null && !commandText.trim().isEmpty()) {
+        if (ACTION_START_LISTENING.equals(action)) {
+            startVoiceInput();
+        } else if (commandText != null && !commandText.trim().isEmpty()) {
             processCommand(commandText);
         } else {
             speak("Assistant online.");
@@ -73,6 +185,11 @@ public class VoiceAssistantService extends Service {
 
     @Override
     public void onDestroy() {
+        if (speechRecognizer != null) {
+            speechRecognizer.destroy();
+            speechRecognizer = null;
+        }
+
         if (tts != null) {
             tts.stop();
             tts.shutdown();
@@ -134,6 +251,7 @@ public class VoiceAssistantService extends Service {
         startActivity(intent);
     }
     private void processCommand(String text) {
+        broadcastStatus("Thinking...");
         assistantCore.process(text, new AssistantCore.AssistantCallback() {
             @Override
             public void onSuccess(AssistantCore.AssistantResult result) {
@@ -143,11 +261,25 @@ public class VoiceAssistantService extends Service {
 
                 // speak result
                 speak(result.message);
+
+                //send it to ui
+                Intent updateIntent = new Intent("ASSISTANT_UPDATE");
+                updateIntent.putExtra("message", result.message);
+                updateIntent.putExtra("action", result.action);
+                updateIntent.putExtra("value", result.value);
+                sendBroadcast(updateIntent);
             }
 
             @Override
             public void onError(String error) {
+                new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                    startVoiceInput();
+                }, 800);
                 speak("I encountered an error.");
+                // send error
+                Intent updateIntent = new Intent("ASSISTANT_UPDATE");
+                updateIntent.putExtra("message", "Error: " + error);
+                sendBroadcast(updateIntent);
             }
         });
     }

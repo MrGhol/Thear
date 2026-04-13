@@ -1,17 +1,14 @@
 package com.example.androidprojetfac;
 
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
-import android.content.SharedPreferences;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
-import android.net.Uri;
 import android.os.Bundle;
-import android.speech.RecognizerIntent;
-import android.speech.tts.TextToSpeech;
 import android.widget.*;
 import androidx.appcompat.app.AppCompatActivity;
-
-import java.util.ArrayList;
-import java.util.Locale;
+import androidx.core.content.ContextCompat;
 
 public class MainActivity extends AppCompatActivity {
 
@@ -27,6 +24,15 @@ public class MainActivity extends AppCompatActivity {
 
     Button startServiceBtn;
     Button stopServiceBtn;
+    private final BroadcastReceiver assistantReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            String message = intent.getStringExtra("message");
+            if (message != null) {
+                resultText.setText(message);
+            }
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -77,19 +83,26 @@ public class MainActivity extends AppCompatActivity {
             Intent serviceIntent = new Intent(MainActivity.this, VoiceAssistantService.class);
             stopService(serviceIntent);
         });
+        IntentFilter filter = new IntentFilter("ASSISTANT_UPDATE");
+        ContextCompat.registerReceiver(
+                this,
+                assistantReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+        );
+
     }
     private void startVoiceInput() {
-        Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-        intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak now");
+        Intent serviceIntent = new Intent(MainActivity.this, VoiceAssistantService.class);
+        serviceIntent.setAction("ACTION_START_LISTENING");
 
-        try {
-            startActivityForResult(intent, REQ_SPEECH);
-        } catch (Exception e) {
-            Toast.makeText(this, "Voice not supported", Toast.LENGTH_SHORT).show();
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            startForegroundService(serviceIntent);
+        } else {
+            startService(serviceIntent);
         }
     }
+
     private void sendCommandToService(String text) {
         Intent serviceIntent = new Intent(MainActivity.this, VoiceAssistantService.class);
         serviceIntent.putExtra("command_text", text);
@@ -100,25 +113,10 @@ public class MainActivity extends AppCompatActivity {
             startService(serviceIntent);
         }
     }
-    @Override
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
 
-        if (requestCode == REQ_SPEECH && resultCode == RESULT_OK && data != null) {
-
-            ArrayList<String> result =
-                    data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
-
-            if (result != null && !result.isEmpty()) {
-                String spokenText = result.get(0);
-
-                input.setText(spokenText);
-                sendCommandToService(spokenText);
-            }
-        }
-    }
     @Override
     protected void onDestroy() {
+        unregisterReceiver(assistantReceiver);
         super.onDestroy();
     }
 }
