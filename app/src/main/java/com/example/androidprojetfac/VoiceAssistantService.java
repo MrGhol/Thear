@@ -25,16 +25,29 @@ public class VoiceAssistantService extends Service {
     private static final String CHANNEL_ID = "voice_assistant_channel";
     private static final int NOTIFICATION_ID = 1;
 
+    private static final String ACTION_START_LISTENING = "ACTION_START_LISTENING";
+    private static final long RESTART_DELAY_MS = 800;
+
     private TextToSpeech tts;
     private boolean ttsReady = false;
     private AssistantCore assistantCore;
 
-    private static final String ACTION_START_LISTENING = "ACTION_START_LISTENING";
-
     private SpeechRecognizer speechRecognizer;
     private Intent speechRecognizerIntent;
-    private boolean isListening = false;
 
+    private boolean isListening = false;
+    private boolean continuousMode = false;
+
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+
+    private final Runnable restartListeningRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (continuousMode && !isListening) {
+                startVoiceInput();
+            }
+        }
+    };
 
     @Override
     public void onCreate() {
@@ -51,10 +64,28 @@ public class VoiceAssistantService extends Service {
                     tts.setSpeechRate(0.92f);
                     tts.setPitch(0.9f);
                     ttsReady = true;
+
+                    tts.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener() {
+                        @Override
+                        public void onStart(String utteranceId) {
+                        }
+
+                        @Override
+                        public void onDone(String utteranceId) {
+                            scheduleListeningRestart();
+                        }
+
+                        @Override
+                        public void onError(String utteranceId) {
+                            scheduleListeningRestart();
+                        }
+                    });
                 }
             }
         });
+
         assistantCore = new AssistantCore(this);
+
         if (SpeechRecognizer.isRecognitionAvailable(this)) {
             speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this);
 
@@ -78,6 +109,7 @@ public class VoiceAssistantService extends Service {
 
                 @Override
                 public void onEndOfSpeech() {
+                    isListening = false;
                     broadcastStatus("Processing...");
                 }
 
@@ -85,6 +117,7 @@ public class VoiceAssistantService extends Service {
                 public void onError(int error) {
                     isListening = false;
                     broadcastStatus("Listening error: " + error);
+                    scheduleListeningRestart();
                 }
 
                 @Override
@@ -96,16 +129,11 @@ public class VoiceAssistantService extends Service {
 
                     if (matches != null && !matches.isEmpty()) {
                         String spokenText = matches.get(0);
-                        Intent updateIntent = new Intent("ASSISTANT_UPDATE");
-                        updateIntent.putExtra("message", "Heard: " + spokenText);
-                        sendBroadcast(updateIntent);
+                        broadcastStatus("Heard: " + spokenText);
                         processCommand(spokenText);
-
-                        new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                            startVoiceInput();
-                        }, 800);
                     } else {
                         broadcastStatus("No speech detected");
+                        scheduleListeningRestart();
                     }
                 }
 
@@ -123,10 +151,13 @@ public class VoiceAssistantService extends Service {
                     RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                     RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
             );
+            speechRecognizerIntent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
+            speechRecognizerIntent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+            speechRecognizerIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault());
             speechRecognizerIntent.putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak now");
         }
-
     }
+
     private void startVoiceInput() {
         if (speechRecognizer == null) {
             broadcastStatus("Speech recognition not available");
@@ -135,17 +166,26 @@ public class VoiceAssistantService extends Service {
 
         if (isListening) return;
 
+        mainHandler.removeCallbacks(restartListeningRunnable);
         isListening = true;
 
-        new Handler(Looper.getMainLooper()).post(() -> {
+        mainHandler.post(() -> {
             try {
+                speechRecognizer.cancel();
                 speechRecognizer.startListening(speechRecognizerIntent);
             } catch (Exception e) {
                 isListening = false;
                 broadcastStatus("Voice start failed");
+                scheduleListeningRestart();
             }
         });
     }
+
+    private void scheduleListeningRestart() {
+        mainHandler.removeCallbacks(restartListeningRunnable);
+        mainHandler.postDelayed(restartListeningRunnable, RESTART_DELAY_MS);
+    }
+
     private void broadcastStatus(String message) {
         Intent updateIntent = new Intent("ASSISTANT_UPDATE");
         updateIntent.putExtra("message", message);
@@ -172,6 +212,7 @@ public class VoiceAssistantService extends Service {
         }
 
         if (ACTION_START_LISTENING.equals(action)) {
+            continuousMode = true;
             startVoiceInput();
         } else if (commandText != null && !commandText.trim().isEmpty()) {
             processCommand(commandText);
@@ -182,9 +223,11 @@ public class VoiceAssistantService extends Service {
         return START_STICKY;
     }
 
-
     @Override
     public void onDestroy() {
+        continuousMode = false;
+        mainHandler.removeCallbacks(restartListeningRunnable);
+
         if (speechRecognizer != null) {
             speechRecognizer.destroy();
             speechRecognizer = null;
@@ -194,6 +237,7 @@ public class VoiceAssistantService extends Service {
             tts.stop();
             tts.shutdown();
         }
+
         super.onDestroy();
     }
 
@@ -203,7 +247,11 @@ public class VoiceAssistantService extends Service {
     }
 
     private void speak(String text) {
-        if (!ttsReady || text == null || text.trim().isEmpty()) return;
+        if (!ttsReady || text == null || text.trim().isEmpty()) {
+            scheduleListeningRestart();
+            return;
+        }
+
         tts.stop();
         tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "SERVICE_TTS");
     }
@@ -222,47 +270,38 @@ public class VoiceAssistantService extends Service {
             }
         }
     }
-    private void executeAction(String action, String value) {
 
+    private void executeAction(String action, String value) {
         Intent intent;
 
-        if (action.equals("call")) {
+        if ("call".equals(action)) {
             intent = new Intent(Intent.ACTION_DIAL);
             intent.setData(android.net.Uri.parse("tel:" + value));
-        }
-
-        else if (action.equals("map")) {
+        } else if ("map".equals(action)) {
             intent = new Intent(Intent.ACTION_VIEW);
             intent.setData(android.net.Uri.parse("geo:0,0?q=" + value));
-        }
-
-        else if (action.equals("share")) {
+        } else if ("share".equals(action)) {
             intent = new Intent(Intent.ACTION_SEND);
             intent.setType("text/plain");
             intent.putExtra(Intent.EXTRA_TEXT, value);
             intent = Intent.createChooser(intent, "Share via");
-        }
-
-        else {
+        } else {
             return;
         }
 
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         startActivity(intent);
     }
+
     private void processCommand(String text) {
         broadcastStatus("Thinking...");
+
         assistantCore.process(text, new AssistantCore.AssistantCallback() {
             @Override
             public void onSuccess(AssistantCore.AssistantResult result) {
-
-                // execute action (we add this next)
                 executeAction(result.action, result.value);
-
-                // speak result
                 speak(result.message);
 
-                //send it to ui
                 Intent updateIntent = new Intent("ASSISTANT_UPDATE");
                 updateIntent.putExtra("message", result.message);
                 updateIntent.putExtra("action", result.action);
@@ -272,16 +311,12 @@ public class VoiceAssistantService extends Service {
 
             @Override
             public void onError(String error) {
-                new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                    startVoiceInput();
-                }, 800);
                 speak("I encountered an error.");
-                // send error
+
                 Intent updateIntent = new Intent("ASSISTANT_UPDATE");
                 updateIntent.putExtra("message", "Error: " + error);
                 sendBroadcast(updateIntent);
             }
         });
     }
-
 }

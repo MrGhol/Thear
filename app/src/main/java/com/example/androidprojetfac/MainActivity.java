@@ -20,7 +20,6 @@ public class MainActivity extends AppCompatActivity {
     Button voiceBtn;
 
     private static final int REQ_RECORD_AUDIO = 100;
-    private static final int REQ_SPEECH = 101;
 
     Button startServiceBtn;
     Button stopServiceBtn;
