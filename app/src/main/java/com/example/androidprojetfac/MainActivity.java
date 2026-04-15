@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
+import android.util.Log;
 import android.widget.*;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
@@ -53,9 +54,13 @@ public class MainActivity extends AppCompatActivity {
             );
         }
 
-        voiceBtn.setOnClickListener(v -> startVoiceInput());
+        voiceBtn.setOnClickListener(v -> {
+            Log.d("APPDBG", "voiceBtn clicked");
+            startVoiceInput();
+        });
 
         runBtn.setOnClickListener(v -> {
+            Log.d("APPDBG", "runBtn clicked");
             String text = input.getText().toString().trim();
             if (text.isEmpty()) {
                 Toast.makeText(this, "Enter a command", Toast.LENGTH_SHORT).show();
@@ -64,12 +69,16 @@ public class MainActivity extends AppCompatActivity {
             sendCommandToService(text);
         });
         settingsBtn.setOnClickListener(v -> {
+            Log.d("APPDBG", "settingsBtn clicked");
             Intent intent = new Intent(MainActivity.this, Settings.class);
             startActivity(intent);
         });
         startServiceBtn = findViewById(R.id.startServiceBtn);
         startServiceBtn.setOnClickListener(v -> {
+            Log.d("APPDBG", "startServiceBtn clicked");
+
             Intent serviceIntent = new Intent(MainActivity.this, VoiceAssistantService.class);
+            serviceIntent.setAction("ACTION_START_LISTENING");
 
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
                 startForegroundService(serviceIntent);
@@ -79,6 +88,7 @@ public class MainActivity extends AppCompatActivity {
         });
         stopServiceBtn = findViewById(R.id.stopServiceBtn);
         stopServiceBtn.setOnClickListener(v -> {
+            Log.d("APPDBG", "stopServiceBtn clicked");
             Intent serviceIntent = new Intent(MainActivity.this, VoiceAssistantService.class);
             stopService(serviceIntent);
         });

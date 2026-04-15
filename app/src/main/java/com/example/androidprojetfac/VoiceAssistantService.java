@@ -14,6 +14,7 @@ import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 import android.speech.tts.TextToSpeech;
+import android.util.Log;
 
 import androidx.core.app.NotificationCompat;
 
@@ -27,6 +28,8 @@ public class VoiceAssistantService extends Service {
 
     // Kept so the UI can still explicitly tell the service to enter wake mode.
     private static final String ACTION_START_LISTENING = "ACTION_START_LISTENING";
+    private static final long WAKE_ACCEPT_LOCK_MS = 5000L;
+    private static final long COMMAND_RECOVERY_DELAY_MS = 1200L;
 
     private TextToSpeech tts;
     private boolean ttsReady = false;
@@ -42,6 +45,9 @@ public class VoiceAssistantService extends Service {
     // without rewriting the service flow again.
     private WakeWordEngine wakeWordEngine;
     private boolean wakeWordReady = false;
+    private boolean wakeWordInitializing = false;
+    private boolean wakeWordStartRequested = false;
+    private boolean serviceDestroyed = false;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
@@ -50,25 +56,27 @@ public class VoiceAssistantService extends Service {
         IDLE_WAKE_WORD,
         LISTENING_COMMAND,
         PROCESSING,
-        SPEAKING
+        SPEAKING,
+        RECOVERING_TO_WAKE
     }
 
     private AssistantState currentState = AssistantState.IDLE_WAKE_WORD;
 
     // Set after wake detection. Once "Yes?" finishes, we switch into command capture.
     private boolean awaitingCommandAfterWake = false;
+    private boolean wakeRestartScheduled = false;
+    private int wakeRestartToken = 0;
+    private long lastWakeAcceptedTimeMs = 0L;
 
     @Override
     public void onCreate() {
         super.onCreate();
-
+        serviceDestroyed = false;
+        Log.d("APPDBG", "Service onCreate");
         createNotificationChannel();
         setupTts();
-
         assistantCore = new AssistantCore(this);
-
         setupSpeechRecognizer();
-        setupWakeWordEngine();
     }
 
     private void setupTts() {
@@ -132,7 +140,9 @@ public class VoiceAssistantService extends Service {
         speechRecognizer.setRecognitionListener(new RecognitionListener() {
             @Override
             public void onReadyForSpeech(Bundle params) {
-                broadcastStatus("Listening for command...");
+                if (currentState == AssistantState.LISTENING_COMMAND) {
+                    broadcastStatus("Listening for command...");
+                }
             }
 
             @Override
@@ -150,21 +160,28 @@ public class VoiceAssistantService extends Service {
             @Override
             public void onEndOfSpeech() {
                 isListening = false;
-                currentState = AssistantState.PROCESSING;
                 broadcastStatus("Processing...");
             }
 
             @Override
             public void onError(int error) {
+                if (currentState != AssistantState.LISTENING_COMMAND) {
+                    Log.d("APPDBG", "Ignoring stale SpeechRecognizer error: " + error);
+                    return;
+                }
+
                 isListening = false;
                 broadcastStatus("Command listening error: " + error);
-
-                // If command capture fails, just fall back to idle wake mode.
-                startWakeWordListening();
+                scheduleWakeWordRestart("command listening error", COMMAND_RECOVERY_DELAY_MS);
             }
 
             @Override
             public void onResults(Bundle results) {
+                if (currentState != AssistantState.LISTENING_COMMAND) {
+                    Log.d("APPDBG", "Ignoring stale SpeechRecognizer results");
+                    return;
+                }
+
                 isListening = false;
 
                 ArrayList<String> matches =
@@ -172,7 +189,7 @@ public class VoiceAssistantService extends Service {
 
                 if (matches == null || matches.isEmpty()) {
                     broadcastStatus("No command detected");
-                    startWakeWordListening();
+                    scheduleWakeWordRestart("empty command result", COMMAND_RECOVERY_DELAY_MS);
                     return;
                 }
 
@@ -203,60 +220,187 @@ public class VoiceAssistantService extends Service {
         speechRecognizerIntent.putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak now");
     }
 
-    private void setupWakeWordEngine() {
-        try {
-            wakeWordEngine = new WakeWordEngine(this, new WakeWordEngine.Listener() {
-                @Override
-                public void onWakeWordDetected() {
-                    mainHandler.post(() -> {
-                        // Ignore duplicates unless the assistant is truly idle.
-                        if (currentState != AssistantState.IDLE_WAKE_WORD) {
-                            return;
-                        }
+    private boolean acceptWakeDetection() {
+        long now = System.currentTimeMillis();
 
-                        stopWakeWordListening();
-                        broadcastStatus("Wake word detected");
-
-                        awaitingCommandAfterWake = true;
-                        currentState = AssistantState.SPEAKING;
-                        speak("Yes?");
-                    });
-                }
-
-                @Override
-                public void onWakeWordError(String error) {
-                    mainHandler.post(() ->
-                            broadcastStatus("Wake word error: " + error)
-                    );
-                }
-            });
-
-            wakeWordReady = true;
-        } catch (Exception e) {
-            wakeWordReady = false;
-            broadcastStatus("Wake word init failed: " + e.getMessage());
+        if (currentState != AssistantState.IDLE_WAKE_WORD) {
+            Log.d("APPDBG", "Wake ignored in state: " + currentState);
+            return false;
         }
+
+        if (now - lastWakeAcceptedTimeMs < WAKE_ACCEPT_LOCK_MS) {
+            Log.d("APPDBG", "Wake ignored during service lock");
+            return false;
+        }
+
+        lastWakeAcceptedTimeMs = now;
+        currentState = AssistantState.SPEAKING;
+        cancelScheduledWakeWordRestart();
+        return true;
     }
 
-    private void startWakeWordListening() {
-        if (!wakeWordReady || wakeWordEngine == null) {
-            broadcastStatus("Wake word engine not ready");
+    private void scheduleWakeWordRestart(String reason, long delayMs) {
+        if (serviceDestroyed) {
             return;
         }
 
-        // When we return to idle mode, make sure command STT is fully stopped first.
+        currentState = AssistantState.RECOVERING_TO_WAKE;
+        wakeWordStartRequested = true;
+
+        if (wakeRestartScheduled) {
+            Log.d("APPDBG", "Wake restart already scheduled: " + reason);
+            return;
+        }
+
+        wakeRestartScheduled = true;
+        int token = ++wakeRestartToken;
+
+        Log.d("APPDBG", "Scheduling wake restart after " + reason);
+        broadcastStatus("Returning to wake listening...");
+
+        mainHandler.postDelayed(() -> {
+            if (serviceDestroyed || token != wakeRestartToken) {
+                return;
+            }
+
+            wakeRestartScheduled = false;
+
+            if (currentState != AssistantState.RECOVERING_TO_WAKE &&
+                    currentState != AssistantState.SPEAKING) {
+                Log.d("APPDBG", "Wake restart skipped in state: " + currentState);
+                return;
+            }
+
+            startWakeWordListening();
+        }, delayMs);
+    }
+
+    private void cancelScheduledWakeWordRestart() {
+        wakeRestartToken++;
+        wakeRestartScheduled = false;
+    }
+
+    private void setupWakeWordEngine() {
+        if (wakeWordReady && wakeWordEngine != null) {
+            return;
+        }
+
+        if (wakeWordInitializing) {
+            return;
+        }
+
+        wakeWordInitializing = true;
+
+        new Thread(() -> {
+            WakeWordEngine engine = null;
+            try {
+                Log.d("APPDBG", "Wake engine init START (background)");
+
+                engine = new WakeWordEngine(
+                        this,
+                        new WakeWordEngine.Listener() {
+                            @Override
+                            public void onWakeWordDetected() {
+                                mainHandler.post(() -> {
+                                    if (!acceptWakeDetection()) {
+                                        return;
+                                    }
+
+                                    stopWakeWordListening();
+                                    broadcastStatus("Wake word detected");
+
+                                    awaitingCommandAfterWake = true;
+                                    speak("Yes?");
+                                });
+                            }
+
+                            @Override
+                            public void onWakeWordError(String error) {
+                                mainHandler.post(() ->
+                                        broadcastStatus("Wake word error: " + error)
+                                );
+                            }
+                        }
+                );
+
+                WakeWordEngine initializedEngine = engine;
+
+                Log.d("APPDBG", "Wake engine init DONE");
+
+                mainHandler.post(() -> {
+                    if (serviceDestroyed) {
+                        initializedEngine.release();
+                        wakeWordInitializing = false;
+                        return;
+                    }
+
+                    wakeWordEngine = initializedEngine;
+                    wakeWordReady = true;
+                    wakeWordInitializing = false;
+
+                    broadcastStatus("Wake word ready");
+
+                    if (wakeWordStartRequested && currentState == AssistantState.IDLE_WAKE_WORD) {
+                        startWakeWordListening();
+                    }
+                });
+
+            } catch (Exception e) {
+                Log.e("APPDBG", "Wake init error", e);
+                if (engine != null) {
+                    engine.release();
+                }
+
+                mainHandler.post(() -> {
+                    wakeWordReady = false;
+                    wakeWordInitializing = false;
+                    broadcastStatus("Wake word init failed: " + e.getMessage());
+                });
+            }
+        }, "WakeInitThread").start();
+    }
+
+    private void startWakeWordListening() {
+        if (serviceDestroyed) {
+            return;
+        }
+
+        if (currentState == AssistantState.LISTENING_COMMAND ||
+                currentState == AssistantState.PROCESSING) {
+            Log.d("APPDBG", "Wake start deferred in state: " + currentState);
+            return;
+        }
+
+        cancelScheduledWakeWordRestart();
+        wakeWordStartRequested = true;
+
+        if (!wakeWordReady || wakeWordEngine == null) {
+            currentState = AssistantState.IDLE_WAKE_WORD;
+            broadcastStatus("Initializing wake word...");
+            setupWakeWordEngine();
+            return;
+        }
+
+        currentState = AssistantState.IDLE_WAKE_WORD;
         stopCommandListening();
 
+        if (wakeWordEngine.isRunning()) {
+            broadcastStatus("Listening for wake word...");
+            return;
+        }
+
         try {
-            currentState = AssistantState.IDLE_WAKE_WORD;
             wakeWordEngine.start();
             broadcastStatus("Listening for wake word...");
         } catch (Exception e) {
-            broadcastStatus("Wake word start failed");
+            broadcastStatus("Wake word start failed: " + e.getMessage());
         }
     }
 
     private void stopWakeWordListening() {
+        cancelScheduledWakeWordRestart();
+        wakeWordStartRequested = false;
+
         if (wakeWordEngine == null) return;
 
         try {
@@ -267,9 +411,11 @@ public class VoiceAssistantService extends Service {
     }
 
     private void startCommandListening() {
+        cancelScheduledWakeWordRestart();
+
         if (speechRecognizer == null) {
             broadcastStatus("Speech recognition not available");
-            startWakeWordListening();
+            scheduleWakeWordRestart("speech recognition unavailable", COMMAND_RECOVERY_DELAY_MS);
             return;
         }
 
@@ -283,19 +429,19 @@ public class VoiceAssistantService extends Service {
 
         mainHandler.post(() -> {
             try {
-                speechRecognizer.cancel();
                 speechRecognizer.startListening(speechRecognizerIntent);
                 broadcastStatus("Listening for command...");
             } catch (Exception e) {
                 isListening = false;
                 broadcastStatus("Voice start failed");
-                startWakeWordListening();
+                scheduleWakeWordRestart("voice start failure", COMMAND_RECOVERY_DELAY_MS);
             }
         });
     }
 
     private void stopCommandListening() {
         if (speechRecognizer == null) return;
+        if (!isListening && currentState != AssistantState.LISTENING_COMMAND) return;
 
         try {
             isListening = false;
@@ -306,6 +452,7 @@ public class VoiceAssistantService extends Service {
     }
 
     private void broadcastStatus(String message) {
+        Log.d("APPDBG", "broadcastStatus: " + message);
         Intent updateIntent = new Intent("ASSISTANT_UPDATE");
         updateIntent.putExtra("message", message);
         sendBroadcast(updateIntent);
@@ -313,6 +460,7 @@ public class VoiceAssistantService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        Log.d("APPDBG", "Service onStartCommand");
         Notification notification = new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setContentTitle("Voice Assistant")
                 .setContentText("Assistant is running")
@@ -337,10 +485,6 @@ public class VoiceAssistantService extends Service {
         } else if (ACTION_START_LISTENING.equals(action)) {
             // Manual nudge from the UI to make sure wake mode is active.
             startWakeWordListening();
-
-            // Temporary helper while the real detector is not wired yet.
-            // Uncomment only if you want to test the wake->ack->command flow manually.
-            // wakeWordEngine.simulateWakeWord();
         } else {
             broadcastStatus("Assistant online. Listening for wake word...");
             startWakeWordListening();
@@ -351,6 +495,7 @@ public class VoiceAssistantService extends Service {
 
     @Override
     public void onDestroy() {
+        serviceDestroyed = true;
         stopWakeWordListening();
         stopCommandListening();
 
@@ -379,7 +524,12 @@ public class VoiceAssistantService extends Service {
 
     private void speak(String text) {
         if (!ttsReady || text == null || text.trim().isEmpty()) {
-            startWakeWordListening();
+            if (awaitingCommandAfterWake) {
+                awaitingCommandAfterWake = false;
+                startCommandListening();
+            } else {
+                scheduleWakeWordRestart("tts unavailable", COMMAND_RECOVERY_DELAY_MS);
+            }
             return;
         }
 

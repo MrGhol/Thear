@@ -156,6 +156,7 @@ If no action is needed:
 AndroidManifest.xml:
 
 <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
 
 ---
 
@@ -169,11 +170,29 @@ Notification:
 
 ---
 
+## WAKE WORD MODEL ASSET
+
+The wake-word model is intentionally not committed to git.
+
+Place the local model here before building/running wake detection:
+
+app/src/main/assets/wake_word.tflite
+
+Expected runtime contract:
+- TensorFlow Lite model
+- Input shape currently expected by the Android log-mel pipeline: [1, 101, 40, 1]
+- Output should expose a wake score; for multi-class output, index 1 is treated as the wake class
+
+Current preprocessing computes a native log-mel spectrogram with center padding, Hann-windowed STFT, mel projection, log compression, and per-window mean/std normalization. It should still be compared against the exact Python/librosa training pipeline before threshold tuning.
+
+---
+
 ## CURRENT FEATURES
 
 - Text command execution
 - Voice command execution
 - Continuous listening loop
+- Experimental local wake-word runtime with TFLite + AudioRecord
 - LLM integration (remote endpoint)
 - Action execution (call/map/share)
 - Text-to-speech responses
@@ -184,7 +203,8 @@ Notification:
 
 ## KNOWN LIMITATIONS
 
-- No wake word yet
+- Wake-word preprocessing still needs Python/librosa parity verification
+- Wake-word model asset is local-only and must be placed manually
 - STT accuracy depends on Android SpeechRecognizer
 - LLM JSON parsing is fragile (no fallback handling)
 - No conversation memory
@@ -196,11 +216,13 @@ Notification:
 
 ### 1. Wake Word
 
-Option A (simple):
-→ detect "hey X" in recognized text
+Compare the Android log-mel preprocessing against the exact Python/librosa preprocessing used during model training.
 
-Option B (recommended):
-→ integrate Porcupine wake-word engine
+Then tune:
+- detection threshold
+- smoothing
+- cooldown
+- false-positive handling
 
 ---
 
