@@ -5,6 +5,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -19,7 +20,10 @@ import android.util.Log;
 import androidx.core.app.NotificationCompat;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
+import java.util.function.Consumer;
 
 public class VoiceAssistantService extends Service {
 
@@ -51,6 +55,8 @@ public class VoiceAssistantService extends Service {
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
+    private final Map<String, Consumer<String>> actionHandlers = new HashMap<>();
+
     // Small state machine so the transitions stay sane.
     private enum AssistantState {
         IDLE_WAKE_WORD,
@@ -77,6 +83,7 @@ public class VoiceAssistantService extends Service {
         setupTts();
         assistantCore = new AssistantCore(this);
         setupSpeechRecognizer();
+        setupActionHandlers();
     }
 
     private void setupTts() {
@@ -554,25 +561,88 @@ public class VoiceAssistantService extends Service {
     }
 
     private void executeAction(String action, String value) {
-        Intent intent;
+        if (action == null || value == null || value.trim().isEmpty()) return;
 
-        if ("call".equals(action)) {
-            intent = new Intent(Intent.ACTION_DIAL);
-            intent.setData(android.net.Uri.parse("tel:" + value));
-        } else if ("map".equals(action)) {
-            intent = new Intent(Intent.ACTION_VIEW);
-            intent.setData(android.net.Uri.parse("geo:0,0?q=" + value));
-        } else if ("share".equals(action)) {
-            intent = new Intent(Intent.ACTION_SEND);
+        Consumer<String> handler = actionHandlers.get(action);
+        if (handler == null) return;
+
+        try {
+            handler.accept(value);
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+    private void setupActionHandlers() {
+        actionHandlers.put("call", value -> {
+            Intent intent = new Intent(Intent.ACTION_DIAL);
+            intent.setData(Uri.parse("tel:" + value));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        });
+
+        actionHandlers.put("map", value -> {
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setData(Uri.parse("geo:0,0?q=" + Uri.encode(value)));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        });
+
+        actionHandlers.put("share", value -> {
+            Intent intent = new Intent(Intent.ACTION_SEND);
             intent.setType("text/plain");
             intent.putExtra(Intent.EXTRA_TEXT, value);
             intent = Intent.createChooser(intent, "Share via");
-        } else {
-            return;
-        }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        });
 
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        startActivity(intent);
+        actionHandlers.put("web", value -> {
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setData(Uri.parse("https://" + value));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        });
+
+        actionHandlers.put("search", value -> {
+            Intent intent = new Intent(Intent.ACTION_WEB_SEARCH);
+            intent.putExtra("query", value);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        });
+
+        actionHandlers.put("youtube", value -> {
+            Intent intent = new Intent(Intent.ACTION_SEARCH);
+            intent.setPackage("com.google.android.youtube");
+            intent.putExtra("query", value);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        });
+
+        actionHandlers.put("email", value -> {
+            Intent intent = new Intent(Intent.ACTION_SENDTO);
+            intent.setData(Uri.parse("mailto:" + value));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        });
+
+        actionHandlers.put("sms", value -> {
+            Intent intent = new Intent(Intent.ACTION_SENDTO);
+            intent.setData(Uri.parse("smsto:" + value));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        });
+
+        actionHandlers.put("alarm", value -> {
+            String[] parts = value.split(":");
+            if (parts.length != 2) return;
+
+            Intent intent = new Intent(android.provider.AlarmClock.ACTION_SET_ALARM);
+            intent.putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, "Alarm");
+            intent.putExtra(android.provider.AlarmClock.EXTRA_HOUR, Integer.parseInt(parts[0]));
+            intent.putExtra(android.provider.AlarmClock.EXTRA_MINUTES, Integer.parseInt(parts[1]));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        });
     }
 
     private void processCommand(String text) {
