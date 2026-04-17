@@ -561,87 +561,159 @@ public class VoiceAssistantService extends Service {
     }
 
     private void executeAction(String action, String value) {
-        if (action == null || value == null || value.trim().isEmpty()) return;
+        if (action == null) return;
+
+        action = action.trim().toLowerCase();
+        if (value == null) value = "";
 
         Consumer<String> handler = actionHandlers.get(action);
-        if (handler == null) return;
+        if (handler == null) {
+            Log.w("APPDBG", "Unknown action: " + action);
+            return;
+        }
 
         try {
             handler.accept(value);
         } catch (Exception e) {
-            e.printStackTrace();
+            Log.e("APPDBG", "Action failed: " + action, e);
         }
     }
-    private void setupActionHandlers() {
-        actionHandlers.put("call", value -> {
-            Intent intent = new Intent(Intent.ACTION_DIAL);
-            intent.setData(Uri.parse("tel:" + value));
+
+    private void launchIntent(Intent intent) {
+        try {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(intent);
+        } catch (Exception e) {
+            Log.e("APPDBG", "Intent launch failed", e);
+        }
+    }
+
+    private void setupActionHandlers() {
+
+        // ---------- CORE DIRECT ACTIONS ----------
+
+        actionHandlers.put("call", value -> {
+            Intent intent = new Intent(Intent.ACTION_CALL);
+            intent.setData(Uri.parse("tel:" + value));
+            launchIntent(intent);
         });
 
         actionHandlers.put("map", value -> {
             Intent intent = new Intent(Intent.ACTION_VIEW);
-            intent.setData(Uri.parse("geo:0,0?q=" + Uri.encode(value)));
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(intent);
-        });
-
-        actionHandlers.put("share", value -> {
-            Intent intent = new Intent(Intent.ACTION_SEND);
-            intent.setType("text/plain");
-            intent.putExtra(Intent.EXTRA_TEXT, value);
-            intent = Intent.createChooser(intent, "Share via");
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(intent);
+            intent.setData(Uri.parse("google.navigation:q=" + Uri.encode(value)));
+            intent.setPackage("com.google.android.apps.maps");
+            launchIntent(intent);
         });
 
         actionHandlers.put("web", value -> {
-            Intent intent = new Intent(Intent.ACTION_VIEW);
-            intent.setData(Uri.parse("https://" + value));
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(intent);
+            String url = value.startsWith("http://") || value.startsWith("https://")
+                    ? value
+                    : "https://" + value;
+
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            launchIntent(intent);
         });
 
         actionHandlers.put("search", value -> {
             Intent intent = new Intent(Intent.ACTION_WEB_SEARCH);
-            intent.putExtra("query", value);
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(intent);
+            intent.putExtra(android.app.SearchManager.QUERY, value);
+            launchIntent(intent);
         });
 
         actionHandlers.put("youtube", value -> {
             Intent intent = new Intent(Intent.ACTION_SEARCH);
             intent.setPackage("com.google.android.youtube");
             intent.putExtra("query", value);
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(intent);
-        });
-
-        actionHandlers.put("email", value -> {
-            Intent intent = new Intent(Intent.ACTION_SENDTO);
-            intent.setData(Uri.parse("mailto:" + value));
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(intent);
-        });
-
-        actionHandlers.put("sms", value -> {
-            Intent intent = new Intent(Intent.ACTION_SENDTO);
-            intent.setData(Uri.parse("smsto:" + value));
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(intent);
+            launchIntent(intent);
         });
 
         actionHandlers.put("alarm", value -> {
-            String[] parts = value.split(":");
-            if (parts.length != 2) return;
+            try {
+                String[] parts = value.split(":");
+                if (parts.length != 2) return;
 
-            Intent intent = new Intent(android.provider.AlarmClock.ACTION_SET_ALARM);
-            intent.putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, "Alarm");
-            intent.putExtra(android.provider.AlarmClock.EXTRA_HOUR, Integer.parseInt(parts[0]));
-            intent.putExtra(android.provider.AlarmClock.EXTRA_MINUTES, Integer.parseInt(parts[1]));
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(intent);
+                int hour = Integer.parseInt(parts[0].trim());
+                int minute = Integer.parseInt(parts[1].trim());
+
+                Intent intent = new Intent(android.provider.AlarmClock.ACTION_SET_ALARM);
+                intent.putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, "Alarm");
+                intent.putExtra(android.provider.AlarmClock.EXTRA_HOUR, hour);
+                intent.putExtra(android.provider.AlarmClock.EXTRA_MINUTES, minute);
+                intent.putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, true);
+                launchIntent(intent);
+            } catch (Exception e) {
+                Log.e("APPDBG", "Invalid alarm value: " + value, e);
+            }
+        });
+
+        actionHandlers.put("timer", value -> {
+            try {
+                int seconds = Integer.parseInt(value.trim());
+
+                Intent intent = new Intent(android.provider.AlarmClock.ACTION_SET_TIMER);
+                intent.putExtra(android.provider.AlarmClock.EXTRA_LENGTH, seconds);
+                intent.putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, "Timer");
+                intent.putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, true);
+                launchIntent(intent);
+            } catch (Exception e) {
+                Log.e("APPDBG", "Invalid timer value: " + value, e);
+            }
+        });
+
+        // ---------- APP & SYSTEM SHORTCUTS ----------
+
+        actionHandlers.put("camera", value -> {
+            Intent intent = new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
+            launchIntent(intent);
+        });
+
+        actionHandlers.put("settings", value -> {
+            Intent intent = new Intent(android.provider.Settings.ACTION_SETTINGS);
+            launchIntent(intent);
+        });
+
+        actionHandlers.put("wifi_settings", value -> {
+            Intent intent = new Intent(android.provider.Settings.ACTION_WIFI_SETTINGS);
+            launchIntent(intent);
+        });
+
+        actionHandlers.put("bluetooth_settings", value -> {
+            Intent intent = new Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS);
+            launchIntent(intent);
+        });
+
+        actionHandlers.put("location_settings", value -> {
+            Intent intent = new Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS);
+            launchIntent(intent);
+        });
+
+        // ---------- APPS / MEDIA ----------
+
+        actionHandlers.put("playstore_search", value -> {
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setData(Uri.parse("market://search?q=" + Uri.encode(value)));
+            launchIntent(intent);
+        });
+
+        actionHandlers.put("playstore_app", value -> {
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setData(Uri.parse("market://details?id=" + value));
+            launchIntent(intent);
+        });
+
+        actionHandlers.put("spotify_search", value -> {
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setData(Uri.parse("spotify:search:" + Uri.encode(value)));
+            launchIntent(intent);
+        });
+
+        actionHandlers.put("open_app", value -> {
+            Intent intent = getPackageManager().getLaunchIntentForPackage(value);
+            if (intent != null) {
+                launchIntent(intent);
+            } else {
+                Log.w("APPDBG", "Package not found: " + value);
+            }
         });
     }
 
