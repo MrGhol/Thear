@@ -1,299 +1,218 @@
-# VOICE ASSISTANT — ANDROID (LLM + STT + TTS)
+# THEAR
 
-## OVERVIEW
+**THEAR** is an Android voice assistant prototype built around a foreground service, wake-word detection, Android speech recognition, text-to-speech, and an OpenAI-compatible chat-completions LLM endpoint.
 
-A modular Android voice assistant built with:
-- Service-based runtime (always-on assistant)
-- Speech-to-Text (Android SpeechRecognizer)
-- Text-to-Speech (Android TTS)
-- LLM-powered reasoning (AssistantCore via HTTP API)
-- Action execution (call / map / share)
-- UI communication via BroadcastReceiver
+The app can accept typed or spoken commands, ask a configured LLM to convert them into structured JSON, execute supported Android actions, and speak a short response back to the user.
 
----
+## Features
 
-## ARCHITECTURE
+- Foreground voice assistant service for persistent background operation
+- Wake-word listening through a bundled TensorFlow Lite model
+- Speech command capture with Android `SpeechRecognizer`
+- Text-to-speech responses with Android `TextToSpeech`
+- Manual text command input from the main screen
+- Configurable LLM endpoint and API key from the settings screen
+- Broadcast-based communication from service to UI
+- Android intent actions for calls, maps, web search, media, settings, alarms, timers, and apps
 
-MainActivity (UI layer)
-→ sends commands (text / start listening)
-→ receives assistant updates via broadcast
+## Screens
 
-VoiceAssistantService (core runtime)
-→ owns STT (SpeechRecognizer)
-→ owns TTS
-→ processes commands
-→ executes actions
-→ manages continuous listening loop
-→ communicates with UI via broadcast
+- **Main screen**: assistant status, voice/start/stop controls, latest response, and manual command input
+- **Settings screen**: LLM endpoint and API key configuration
 
-AssistantCore (LLM layer)
-→ builds system prompt
-→ sends HTTP request to LLM endpoint
-→ parses JSON response → {action, value, message}
+## How It Works
 
----
+```text
+User
+  -> MainActivity
+  -> VoiceAssistantService
+  -> AssistantCore
+  -> LLM endpoint
+  -> strict JSON result
+  -> Android action
+  -> TTS response
+  -> UI status broadcast
+```
 
-## DATA FLOW
+Wake-word mode follows a separate loop:
 
-### TEXT INPUT
+```text
+AudioRecord
+  -> 1-second rolling audio window
+  -> log-mel feature extraction
+  -> TensorFlow Lite inference
+  -> wake detection threshold
+  -> "Yes?"
+  -> command listening
+```
 
-User types
-→ MainActivity.sendCommandToService(text)
-→ VoiceAssistantService.processCommand(text)
-→ AssistantCore.process(...)
-→ parse JSON result
-→ executeAction(action, value)
-→ speak(message)
-→ broadcast → UI update
+## Supported Actions
 
----
-
-### VOICE INPUT
-
-User presses mic
-→ ACTION_START_LISTENING
-→ VoiceAssistantService.startVoiceInput()
-
-Loop:
-listen
-→ speech detected
-→ onResults()
-→ processCommand(text)
-→ AssistantCore
-→ execute + speak
-→ restart listening
-
----
-
-## BROADCAST SYSTEM
-
-Action: "ASSISTANT_UPDATE"
-
-Service sends:
-- message
-- action
-- value
-
-Activity receives:
-→ updates UI (resultText)
-
----
-
-## CONTINUOUS LISTENING (CORE FEATURE)
-
-State variables:
-- isListening
-- continuousMode
-
-Flow:
-
-start listening
-→ onResults OR onError
-→ schedule restart (≈800ms)
-→ repeat indefinitely
-
-Important:
-- Listening restarts after:
-  - valid result
-  - empty result
-  - error
-- Listening resumes AFTER TTS finishes to reduce self-triggering
-
----
-
-## LLM PROTOCOL
-
-Request:
-- POST to configured endpoint
-- model: qwen/qwen3.5-9b
-- messages:
-  - system (strict JSON rules)
-  - user (input text)
-
-Response format (STRICT):
-
-{
-  "action": "<action>",
-  "value": "<value>",
-  "message": "<message>"
-}
-
----
-
-## SUPPORTED ACTIONS
+The LLM must return one of the supported action names. If no device action is needed, it should return `none`.
 
 | Action | Behavior |
-|--------|----------|
-| call   | Opens dialer with number |
-| map    | Opens maps with query |
-| share  | Opens share intent |
+| --- | --- |
+| `none` | Respond without launching a device action |
+| `call` | Place a phone call with `ACTION_CALL` |
+| `map` | Start Google Maps navigation |
+| `web` | Open a website URL |
+| `search` | Run a web search |
+| `youtube` | Search YouTube |
+| `alarm` | Set an alarm using `HH:MM` 24-hour format |
+| `timer` | Start a timer using seconds |
+| `camera` | Open the camera |
+| `settings` | Open Android settings |
+| `wifi_settings` | Open Wi-Fi settings |
+| `bluetooth_settings` | Open Bluetooth settings |
+| `location_settings` | Open location settings |
+| `playstore_search` | Search the Play Store |
+| `playstore_app` | Open a Play Store app details page |
+| `spotify_search` | Search Spotify |
+| `open_app` | Open an installed app by package name |
 
-If no action is needed:
+Expected LLM response format:
 
-"action": "none"
-"value": ""
+```json
+{
+  "action": "search",
+  "value": "weather tomorrow",
+  "message": "Searching now."
+}
+```
 
----
+## Tech Stack
 
-## SYSTEM PROMPT RULES (IMPORTANT)
+- Java
+- Android SDK
+- Gradle Kotlin DSL
+- AndroidX AppCompat
+- Material Components
+- ConstraintLayout
+- Google Play Services TensorFlow Lite Java
+- Android `SpeechRecognizer`
+- Android `TextToSpeech`
 
-- Output MUST be valid JSON
-- No markdown
-- No text outside JSON
-- Only allowed actions: call, map, share
-- Otherwise use:
-  - action = "none"
-- Message must be:
-  - short
-  - natural
-  - refined
-  - confident
+## Requirements
 
----
+- Android Studio
+- JDK 11 or newer
+- Android SDK with compile SDK 36 support
+- Android device or emulator running Android 11/API 30 or newer
+- Microphone permission
+- LLM endpoint compatible with `/v1/chat/completions`
 
-## PERMISSIONS REQUIRED
+## Project Structure
 
-AndroidManifest.xml:
+```text
+.
+|-- app/
+|   |-- src/main/
+|   |   |-- AndroidManifest.xml
+|   |   |-- assets/
+|   |   |   `-- wake_word.tflite
+|   |   |-- java/com/example/androidprojetfac/
+|   |   |   |-- AssistantCore.java
+|   |   |   |-- MainActivity.java
+|   |   |   |-- Settings.java
+|   |   |   |-- VoiceAssistantService.java
+|   |   |   `-- WakeWordEngine.java
+|   |   `-- res/
+|   |-- build.gradle.kts
+|   `-- proguard-rules.pro
+|-- gradle/libs.versions.toml
+|-- build.gradle.kts
+|-- settings.gradle.kts
+|-- gradlew
+`-- gradlew.bat
+```
 
-<uses-permission android:name="android.permission.RECORD_AUDIO"/>
-<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+## LLM Configuration
 
----
+Open **Settings** in the app and provide:
 
-## FOREGROUND SERVICE
+- **LLM endpoint**: a chat-completions URL, for example `http://192.168.1.10:1234/v1/chat/completions`
+- **API key**: required for hosted providers, optional for local endpoints such as LM Studio or Ollama-compatible local setups
 
-Required for persistent assistant.
+For LM Studio-style URLs that point to port `1234`, the app automatically appends `/v1/chat/completions` when needed.
 
-Notification:
-- "Voice Assistant"
-- runs continuously in background
+The current model field sent by the app is:
 
----
+```text
+qwen/qwen3.5-9b
+```
 
-## WAKE WORD MODEL ASSET
+Change this in `AssistantCore.java` if your provider expects a different model name.
 
-The wake-word model is intentionally not committed to git.
+## Permissions
 
-Place the local model here before building/running wake detection:
+The app declares these permissions:
 
+- `INTERNET` for LLM requests
+- `RECORD_AUDIO` for voice and wake-word capture
+- `FOREGROUND_SERVICE` and `FOREGROUND_SERVICE_MICROPHONE` for persistent microphone service behavior
+- `CALL_PHONE` for direct call actions
+- `CAMERA` for camera intent support
+
+Camera and telephony are declared as optional hardware features, so the app can still install on devices without them.
+
+## Wake Word Model
+
+The wake-word engine loads:
+
+```text
 app/src/main/assets/wake_word.tflite
+```
 
-Expected runtime contract:
-- TensorFlow Lite model
-- Input shape currently expected by the Android log-mel pipeline: [1, 101, 40, 1]
-- Output should expose a wake score; for multi-class output, index 1 is treated as the wake class
+Runtime audio processing uses:
 
-Current preprocessing computes a native log-mel spectrogram with center padding, Hann-windowed STFT, mel projection, log compression, and per-window mean/std normalization. It should still be compared against the exact Python/librosa training pipeline before threshold tuning.
+- 16 kHz mono microphone input
+- 1-second rolling audio window
+- 250 ms inference step
+- native log-mel spectrogram extraction
+- TensorFlow Lite inference through Google Play Services
 
----
+The Java preprocessing must remain aligned with the preprocessing used to train the model. If wake detection performs poorly, check the model input shape, normalization, mel settings, threshold, and cooldown values in `WakeWordEngine.java`.
 
-## CURRENT FEATURES
+## Development Commands
 
-- Text command execution
-- Voice command execution
-- Continuous listening loop
-- Experimental local wake-word runtime with TFLite + AudioRecord
-- LLM integration (remote endpoint)
-- Action execution (call/map/share)
-- Text-to-speech responses
-- Broadcast-based UI updates
-- Foreground service runtime
+Run local unit tests:
 
----
+```bash
+./gradlew testDebugUnitTest
+```
 
-## KNOWN LIMITATIONS
+Run Android instrumented tests on a connected device or emulator:
 
-- Wake-word preprocessing still needs Python/librosa parity verification
-- Wake-word model asset is local-only and must be placed manually
-- STT accuracy depends on Android SpeechRecognizer
-- LLM JSON parsing is fragile (no fallback handling)
-- No conversation memory
-- No offline STT
+```bash
+./gradlew connectedDebugAndroidTest
+```
 
----
+Build a debug APK:
 
-## NEXT STEPS
+```bash
+./gradlew :app:assembleDebug
+```
 
-### 1. Wake Word
+On Windows, use `.\gradlew.bat` instead of `./gradlew`.
 
-Compare the Android log-mel preprocessing against the exact Python/librosa preprocessing used during model training.
+## Current Limitations
 
-Then tune:
-- detection threshold
-- smoothing
-- cooldown
-- false-positive handling
+- The LLM parser expects an OpenAI-style `choices[0].message.content` response
+- The model response must be valid JSON after optional markdown fence cleanup
+- Wake-word performance depends on exact preprocessing and model calibration
+- Offline speech-to-text is not implemented yet
+- Conversation memory is not implemented yet
+- Some actions depend on installed apps, device permissions, or Android system support
 
----
+## Roadmap
 
-### 2. Better STT
-
-Replace Android STT with:
-→ whisper.cpp (local, CPU-based)
-
-Benefits:
-- higher accuracy
-- offline support
-- better control
-
----
-
-### 3. LLM Robustness
-
-Improve:
-- JSON validation
-- fallback parsing
-- retry logic
-
----
-
-### 4. Conversation Memory
-
-Add:
-- short-term memory buffer
-- context injection into prompt
-
----
-
-### 5. Performance Optimization
-
-- debounce listening restarts
-- manage CPU usage (important with local LLM)
-- optionally separate STT and LLM threads
-
----
-
-## FINAL TARGET ARCHITECTURE
-
-Wake word
-→ continuous listening
-→ transcription (Whisper)
-→ AssistantCore (LLM)
-→ action execution
-→ TTS response
-→ UI update
-→ loop
-
----
-
-## NOTES
-
-- Designed to evolve into a fully local assistant
-- Current version uses a remote LLM but supports migration
-- Service-based architecture allows future headless operation
-- Clean separation between UI, runtime, and intelligence
-
----
-
-## STATUS
-
-Architecture: DONE
-Service runtime: DONE
-Continuous listening: DONE
-LLM integration: DONE
-
-Next:
-Wake word → Whisper STT → Local-first assistant
+- Improve response validation and fallback handling
+- Add configurable model selection
+- Add conversation memory
+- Add offline speech-to-text support
+- Add stronger wake-word calibration tools
+- Add more focused unit tests for LLM parsing and action mapping
+- Add screenshots or demo GIFs for the GitHub project page
 
 ## License
 
