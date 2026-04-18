@@ -1,35 +1,53 @@
 package com.example.androidprojetfac;
 
+import android.Manifest;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.Bundle;
-import android.util.Log;
-import android.widget.*;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 
 public class MainActivity extends AppCompatActivity {
 
-    EditText input;
-    Button runBtn;
-    TextView resultText;
-    Button settingsBtn;
-
-    Button voiceBtn;
-
     private static final int REQ_RECORD_AUDIO = 100;
 
-    Button startServiceBtn;
-    Button stopServiceBtn;
+    private static final String ACTION_START_LISTENING = "ACTION_START_LISTENING";
+    private static final String ACTION_ASSISTANT_UPDATE = "ASSISTANT_UPDATE";
+
+    private static final String EXTRA_MESSAGE = "message";
+    private static final String EXTRA_COMMAND_TEXT = "command_text";
+
+    private EditText input;
+    private Button runBtn;
+    private Button settingsBtn;
+    private Button voiceBtn;
+    private Button startServiceBtn;
+    private Button stopServiceBtn;
+
+    private TextView resultText;
+    private TextView statusText;
+
+    private boolean receiverRegistered = false;
+
     private final BroadcastReceiver assistantReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-            String message = intent.getStringExtra("message");
-            if (message != null) {
+            if (intent == null) return;
+
+            String message = intent.getStringExtra(EXTRA_MESSAGE);
+            if (message != null && !message.trim().isEmpty()) {
                 resultText.setText(message);
+                setAssistantUiState("Active");
             }
         }
     };
@@ -39,93 +57,161 @@ public class MainActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
+        bindViews();
+        setupClickListeners();
+        registerAssistantReceiver();
 
+        setAssistantUiState("Idle");
+        ensureAudioPermission();
+    }
+
+    private void bindViews() {
         input = findViewById(R.id.input);
         runBtn = findViewById(R.id.runBtn);
         settingsBtn = findViewById(R.id.stbtn);
-        resultText = findViewById(R.id.resultText);
         voiceBtn = findViewById(R.id.voiceBtn);
-        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
-                != PackageManager.PERMISSION_GRANTED) {
+        startServiceBtn = findViewById(R.id.startServiceBtn);
+        stopServiceBtn = findViewById(R.id.stopServiceBtn);
 
-            requestPermissions(
-                    new String[]{android.Manifest.permission.RECORD_AUDIO},
-                    REQ_RECORD_AUDIO
-            );
-        }
+        resultText = findViewById(R.id.resultText);
+        statusText = findViewById(R.id.statusText);
+    }
+
+    private void setupClickListeners() {
+        settingsBtn.setOnClickListener(v -> {
+            Intent intent = new Intent(MainActivity.this, Settings.class);
+            startActivity(intent);
+        });
 
         voiceBtn.setOnClickListener(v -> {
-            Log.d("APPDBG", "voiceBtn clicked");
-            startVoiceInput();
+            if (!hasAudioPermission()) {
+                requestAudioPermission();
+                return;
+            }
+
+            setAssistantUiState("Listening");
+            startAssistantListening();
         });
 
         runBtn.setOnClickListener(v -> {
-            Log.d("APPDBG", "runBtn clicked");
             String text = input.getText().toString().trim();
             if (text.isEmpty()) {
                 Toast.makeText(this, "Enter a command", Toast.LENGTH_SHORT).show();
                 return;
             }
+
+            setAssistantUiState("Processing");
             sendCommandToService(text);
+            input.setText("");
         });
-        settingsBtn.setOnClickListener(v -> {
-            Log.d("APPDBG", "settingsBtn clicked");
-            Intent intent = new Intent(MainActivity.this, Settings.class);
-            startActivity(intent);
-        });
-        startServiceBtn = findViewById(R.id.startServiceBtn);
+
         startServiceBtn.setOnClickListener(v -> {
-            Log.d("APPDBG", "startServiceBtn clicked");
-
-            Intent serviceIntent = new Intent(MainActivity.this, VoiceAssistantService.class);
-            serviceIntent.setAction("ACTION_START_LISTENING");
-
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                startForegroundService(serviceIntent);
-            } else {
-                startService(serviceIntent);
+            if (!hasAudioPermission()) {
+                requestAudioPermission();
+                return;
             }
+
+            setAssistantUiState("Listening");
+            startAssistantListening();
+            Toast.makeText(this, "Assistant service started", Toast.LENGTH_SHORT).show();
         });
-        stopServiceBtn = findViewById(R.id.stopServiceBtn);
+
         stopServiceBtn.setOnClickListener(v -> {
-            Log.d("APPDBG", "stopServiceBtn clicked");
-            Intent serviceIntent = new Intent(MainActivity.this, VoiceAssistantService.class);
-            stopService(serviceIntent);
+            stopAssistantService();
+            setAssistantUiState("Stopped");
+            Toast.makeText(this, "Assistant service stopped", Toast.LENGTH_SHORT).show();
         });
-        IntentFilter filter = new IntentFilter("ASSISTANT_UPDATE");
+    }
+
+    private void ensureAudioPermission() {
+        if (!hasAudioPermission()) {
+            requestAudioPermission();
+        }
+    }
+
+    private boolean hasAudioPermission() {
+        return ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void requestAudioPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            requestPermissions(
+                    new String[]{Manifest.permission.RECORD_AUDIO},
+                    REQ_RECORD_AUDIO
+            );
+        }
+    }
+
+    private void startAssistantListening() {
+        Intent serviceIntent = new Intent(this, VoiceAssistantService.class);
+        serviceIntent.setAction(ACTION_START_LISTENING);
+        startAssistantService(serviceIntent);
+    }
+
+    private void sendCommandToService(String text) {
+        Intent serviceIntent = new Intent(this, VoiceAssistantService.class);
+        serviceIntent.putExtra(EXTRA_COMMAND_TEXT, text);
+        startAssistantService(serviceIntent);
+    }
+
+    private void startAssistantService(Intent serviceIntent) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(serviceIntent);
+        } else {
+            startService(serviceIntent);
+        }
+    }
+
+    private void stopAssistantService() {
+        Intent serviceIntent = new Intent(this, VoiceAssistantService.class);
+        stopService(serviceIntent);
+    }
+
+    private void setAssistantUiState(String mainStatus) {
+        statusText.setText(mainStatus);
+    }
+
+    private void registerAssistantReceiver() {
+        IntentFilter filter = new IntentFilter(ACTION_ASSISTANT_UPDATE);
         ContextCompat.registerReceiver(
                 this,
                 assistantReceiver,
                 filter,
                 ContextCompat.RECEIVER_NOT_EXPORTED
         );
-
-    }
-    private void startVoiceInput() {
-        Intent serviceIntent = new Intent(MainActivity.this, VoiceAssistantService.class);
-        serviceIntent.setAction("ACTION_START_LISTENING");
-
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-            startForegroundService(serviceIntent);
-        } else {
-            startService(serviceIntent);
-        }
-    }
-
-    private void sendCommandToService(String text) {
-        Intent serviceIntent = new Intent(MainActivity.this, VoiceAssistantService.class);
-        serviceIntent.putExtra("command_text", text);
-
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-            startForegroundService(serviceIntent);
-        } else {
-            startService(serviceIntent);
-        }
+        receiverRegistered = true;
     }
 
     @Override
     protected void onDestroy() {
-        unregisterReceiver(assistantReceiver);
+        if (receiverRegistered) {
+            unregisterReceiver(assistantReceiver);
+            receiverRegistered = false;
+        }
         super.onDestroy();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(
+            int requestCode,
+            @NonNull String[] permissions,
+            @NonNull int[] grantResults
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+
+        if (requestCode == REQ_RECORD_AUDIO) {
+            boolean granted = grantResults.length > 0
+                    && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+
+            if (granted) {
+                Toast.makeText(this, "Microphone permission granted", Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(this, "Microphone permission is required", Toast.LENGTH_LONG).show();
+                setAssistantUiState("Permission needed");
+            }
+        }
     }
 }
