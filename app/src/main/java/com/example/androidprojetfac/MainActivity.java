@@ -22,6 +22,7 @@ public class MainActivity extends AppCompatActivity {
     private static final int REQ_RECORD_AUDIO = 100;
 
     private static final String ACTION_START_LISTENING = "ACTION_START_LISTENING";
+    private static final String ACTION_START_COMMAND = "ACTION_START_COMMAND";
     private static final String ACTION_ASSISTANT_UPDATE = "ASSISTANT_UPDATE";
 
     private static final String EXTRA_MESSAGE = "message";
@@ -44,10 +45,15 @@ public class MainActivity extends AppCompatActivity {
         public void onReceive(Context context, Intent intent) {
             if (intent == null) return;
 
-            String message = intent.getStringExtra(EXTRA_MESSAGE);
+            String status = intent.getStringExtra("status");
+            String message = intent.getStringExtra("message");
+
+            if (status != null && !status.trim().isEmpty()) {
+                statusText.setText(status);
+            }
+
             if (message != null && !message.trim().isEmpty()) {
                 resultText.setText(message);
-                setAssistantUiState("Active");
             }
         }
     };
@@ -89,8 +95,8 @@ public class MainActivity extends AppCompatActivity {
                 return;
             }
 
-            setAssistantUiState("Listening");
-            startAssistantListening();
+            setAssistantUiState("Listening (direct)");
+            startDirectCommandListening();
         });
 
         runBtn.setOnClickListener(v -> {
@@ -111,9 +117,9 @@ public class MainActivity extends AppCompatActivity {
                 return;
             }
 
-            setAssistantUiState("Listening");
+            setAssistantUiState("Listening for a wake word");
             startAssistantListening();
-            Toast.makeText(this, "Assistant service started", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Wake word listening started", Toast.LENGTH_SHORT).show();
         });
 
         stopServiceBtn.setOnClickListener(v -> {
@@ -148,6 +154,12 @@ public class MainActivity extends AppCompatActivity {
     private void startAssistantListening() {
         Intent serviceIntent = new Intent(this, VoiceAssistantService.class);
         serviceIntent.setAction(ACTION_START_LISTENING);
+        startAssistantService(serviceIntent);
+    }
+
+    private void startDirectCommandListening() {
+        Intent serviceIntent = new Intent(this, VoiceAssistantService.class);
+        serviceIntent.setAction(ACTION_START_COMMAND);
         startAssistantService(serviceIntent);
     }
 
