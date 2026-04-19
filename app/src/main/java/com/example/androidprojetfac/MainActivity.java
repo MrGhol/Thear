@@ -25,9 +25,6 @@ public class MainActivity extends AppCompatActivity {
     private static final String ACTION_START_COMMAND = "ACTION_START_COMMAND";
     private static final String ACTION_ASSISTANT_UPDATE = "ASSISTANT_UPDATE";
 
-    private static final String EXTRA_MESSAGE = "message";
-    private static final String EXTRA_COMMAND_TEXT = "command_text";
-
     private EditText input;
     private Button runBtn;
     private Button settingsBtn;
@@ -47,12 +44,17 @@ public class MainActivity extends AppCompatActivity {
 
             String status = intent.getStringExtra("status");
             String message = intent.getStringExtra("message");
+            String transcript = intent.getStringExtra("transcript");
+            String reply = intent.getStringExtra("reply");
+            String action = intent.getStringExtra("action");
 
-            if (status != null && !status.trim().isEmpty()) {
+            if (hasText(status)) {
                 statusText.setText(status);
             }
 
-            if (message != null && !message.trim().isEmpty()) {
+            if (hasText(transcript) || hasText(reply)) {
+                resultText.setText(formatAssistantResult(transcript, reply, action));
+            } else if (hasText(message)) {
                 resultText.setText(message);
             }
         }
@@ -64,6 +66,7 @@ public class MainActivity extends AppCompatActivity {
         setContentView(R.layout.activity_main);
 
         bindViews();
+        disableTypedCommandPath();
         setupClickListeners();
         registerAssistantReceiver();
 
@@ -83,6 +86,16 @@ public class MainActivity extends AppCompatActivity {
         statusText = findViewById(R.id.statusText);
     }
 
+    private void disableTypedCommandPath() {
+        input.setText("");
+        input.setHint("Typed commands are disabled in backend audio mode");
+        input.setEnabled(false);
+
+        runBtn.setText("Voice commands only");
+        runBtn.setEnabled(false);
+        runBtn.setAlpha(0.55f);
+    }
+
     private void setupClickListeners() {
         settingsBtn.setOnClickListener(v -> {
             Intent intent = new Intent(MainActivity.this, Settings.class);
@@ -95,20 +108,8 @@ public class MainActivity extends AppCompatActivity {
                 return;
             }
 
-            setAssistantUiState("Listening (direct)");
+            setAssistantUiState("Listening");
             startDirectCommandListening();
-        });
-
-        runBtn.setOnClickListener(v -> {
-            String text = input.getText().toString().trim();
-            if (text.isEmpty()) {
-                Toast.makeText(this, "Enter a command", Toast.LENGTH_SHORT).show();
-                return;
-            }
-
-            setAssistantUiState("Processing");
-            sendCommandToService(text);
-            input.setText("");
         });
 
         startServiceBtn.setOnClickListener(v -> {
@@ -163,12 +164,6 @@ public class MainActivity extends AppCompatActivity {
         startAssistantService(serviceIntent);
     }
 
-    private void sendCommandToService(String text) {
-        Intent serviceIntent = new Intent(this, VoiceAssistantService.class);
-        serviceIntent.putExtra(EXTRA_COMMAND_TEXT, text);
-        startAssistantService(serviceIntent);
-    }
-
     private void startAssistantService(Intent serviceIntent) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             startForegroundService(serviceIntent);
@@ -195,6 +190,31 @@ public class MainActivity extends AppCompatActivity {
                 ContextCompat.RECEIVER_NOT_EXPORTED
         );
         receiverRegistered = true;
+    }
+
+    private static boolean hasText(String value) {
+        return value != null && !value.trim().isEmpty();
+    }
+
+    private static String formatAssistantResult(String transcript, String reply, String action) {
+        StringBuilder builder = new StringBuilder();
+
+        if (hasText(transcript)) {
+            builder.append("You: ").append(transcript.trim());
+        }
+
+        if (hasText(reply)) {
+            if (builder.length() > 0) {
+                builder.append("\n\n");
+            }
+            builder.append("Assistant: ").append(reply.trim());
+        }
+
+        if (hasText(action) && !"none".equalsIgnoreCase(action.trim())) {
+            builder.append("\n\nAction: ").append(action.trim());
+        }
+
+        return builder.toString();
     }
 
     @Override

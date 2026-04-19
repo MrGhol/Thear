@@ -7,19 +7,16 @@ import android.app.Service;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
-import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
-import android.speech.RecognitionListener;
-import android.speech.RecognizerIntent;
-import android.speech.SpeechRecognizer;
 import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import android.util.Log;
 
 import androidx.core.app.NotificationCompat;
 
-import java.util.ArrayList;
+import java.io.File;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -27,23 +24,23 @@ import java.util.function.Consumer;
 
 public class VoiceAssistantService extends Service {
 
+    private static final String TAG = "APPDBG";
     private static final String CHANNEL_ID = "voice_assistant_channel";
     private static final int NOTIFICATION_ID = 1;
 
     private static final String ACTION_START_LISTENING = "ACTION_START_LISTENING";
     private static final String ACTION_START_COMMAND = "ACTION_START_COMMAND";
+    private static final String ACTION_ASSISTANT_UPDATE = "ASSISTANT_UPDATE";
 
+    private static final int COMMAND_MAX_DURATION_MS = 10000;
     private static final long WAKE_ACCEPT_LOCK_MS = 5000L;
     private static final long COMMAND_RECOVERY_DELAY_MS = 1200L;
 
     private TextToSpeech tts;
     private boolean ttsReady = false;
 
-    private AssistantCore assistantCore;
-
-    private SpeechRecognizer speechRecognizer;
-    private Intent speechRecognizerIntent;
-    private boolean isListening = false;
+    private AssistantBackendClient backendClient;
+    private CommandAudioRecorder commandRecorder;
 
     private WakeWordEngine wakeWordEngine;
     private boolean wakeWordReady = false;
@@ -52,7 +49,6 @@ public class VoiceAssistantService extends Service {
     private boolean serviceDestroyed = false;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-
     private final Map<String, Consumer<String>> actionHandlers = new HashMap<>();
 
     private enum AssistantState {
@@ -70,20 +66,22 @@ public class VoiceAssistantService extends Service {
 
     private boolean wakeRestartScheduled = false;
     private int wakeRestartToken = 0;
+    private int commandSessionToken = 0;
     private long lastWakeAcceptedTimeMs = 0L;
 
     @Override
     public void onCreate() {
         super.onCreate();
         serviceDestroyed = false;
-        Log.d("APPDBG", "Service onCreate");
+        Log.d(TAG, "Service onCreate");
         createNotificationChannel();
         setupTts();
-        assistantCore = new AssistantCore(this);
-        setupSpeechRecognizer();
+        backendClient = new AssistantBackendClient(this);
+        commandRecorder = new CommandAudioRecorder(this);
         setupActionHandlers();
     }
 
+    @SuppressWarnings("deprecation")
     private void setupTts() {
         tts = new TextToSpeech(this, status -> {
             if (status == TextToSpeech.SUCCESS) {
@@ -95,41 +93,19 @@ public class VoiceAssistantService extends Service {
                     tts.setPitch(0.9f);
                     ttsReady = true;
 
-                    tts.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener() {
+                    tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                         @Override
                         public void onStart(String utteranceId) {
                         }
 
                         @Override
                         public void onDone(String utteranceId) {
-                            mainHandler.post(() -> {
-                                if (awaitingCommandAfterWake) {
-                                    awaitingCommandAfterWake = false;
-                                    startCommandListening();
-                                    return;
-                                }
-
-                                if (returnToWakeAfterSpeech) {
-                                    returnToWakeAfterSpeech = false;
-                                    startWakeWordListening();
-                                }
-                            });
+                            mainHandler.post(VoiceAssistantService.this::handleSpeechFinished);
                         }
 
                         @Override
                         public void onError(String utteranceId) {
-                            mainHandler.post(() -> {
-                                if (awaitingCommandAfterWake) {
-                                    awaitingCommandAfterWake = false;
-                                    startCommandListening();
-                                    return;
-                                }
-
-                                if (returnToWakeAfterSpeech) {
-                                    returnToWakeAfterSpeech = false;
-                                    startWakeWordListening();
-                                }
-                            });
+                            mainHandler.post(VoiceAssistantService.this::handleSpeechFinished);
                         }
                     });
                 }
@@ -137,113 +113,37 @@ public class VoiceAssistantService extends Service {
         });
     }
 
-    private void setupSpeechRecognizer() {
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            broadcastStatus("Speech recognition not available");
+    private void handleSpeechFinished() {
+        if (serviceDestroyed) {
             return;
         }
 
-        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this);
+        if (awaitingCommandAfterWake) {
+            awaitingCommandAfterWake = false;
+            startCommandListening();
+            return;
+        }
 
-        speechRecognizer.setRecognitionListener(new RecognitionListener() {
-            @Override
-            public void onReadyForSpeech(Bundle params) {
-                if (currentState == AssistantState.LISTENING_COMMAND) {
-                    broadcastStatus("Listening for command...");
-                }
-            }
+        if (returnToWakeAfterSpeech) {
+            returnToWakeAfterSpeech = false;
+            startWakeWordListening();
+            return;
+        }
 
-            @Override
-            public void onBeginningOfSpeech() {
-            }
-
-            @Override
-            public void onRmsChanged(float rmsdB) {
-            }
-
-            @Override
-            public void onBufferReceived(byte[] buffer) {
-            }
-
-            @Override
-            public void onEndOfSpeech() {
-                isListening = false;
-                broadcastStatus("Processing...");
-            }
-
-            @Override
-            public void onError(int error) {
-                if (currentState != AssistantState.LISTENING_COMMAND) {
-                    Log.d("APPDBG", "Ignoring stale SpeechRecognizer error: " + error);
-                    return;
-                }
-
-                isListening = false;
-                broadcastStatus("Command listening error: " + error);
-
-                if (returnToWakeAfterSpeech || awaitingCommandAfterWake) {
-                    scheduleWakeWordRestart("command listening error", COMMAND_RECOVERY_DELAY_MS);
-                }
-            }
-
-            @Override
-            public void onResults(Bundle results) {
-                if (currentState != AssistantState.LISTENING_COMMAND) {
-                    Log.d("APPDBG", "Ignoring stale SpeechRecognizer results");
-                    return;
-                }
-
-                isListening = false;
-
-                ArrayList<String> matches =
-                        results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-
-                if (matches == null || matches.isEmpty()) {
-                    broadcastStatus("No command detected");
-
-                    if (returnToWakeAfterSpeech || awaitingCommandAfterWake) {
-                        scheduleWakeWordRestart("empty command result", COMMAND_RECOVERY_DELAY_MS);
-                    }
-                    return;
-                }
-
-                String spokenText = matches.get(0).trim();
-
-                currentState = AssistantState.PROCESSING;
-                broadcastStatus("Heard: " + spokenText);
-                processCommand(spokenText);
-            }
-
-            @Override
-            public void onPartialResults(Bundle partialResults) {
-            }
-
-            @Override
-            public void onEvent(int eventType, Bundle params) {
-            }
-        });
-
-        speechRecognizerIntent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-        speechRecognizerIntent.putExtra(
-                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-        );
-        speechRecognizerIntent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
-        speechRecognizerIntent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
-        speechRecognizerIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault());
-        speechRecognizerIntent.putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak now");
+        currentState = AssistantState.IDLE_WAKE_WORD;
+        broadcastStatus("Idle");
     }
 
     private boolean acceptWakeDetection() {
         long now = System.currentTimeMillis();
 
         if (currentState != AssistantState.IDLE_WAKE_WORD) {
-            Log.d("APPDBG", "Wake ignored in state: " + currentState);
+            Log.d(TAG, "Wake ignored in state: " + currentState);
             return false;
         }
 
         if (now - lastWakeAcceptedTimeMs < WAKE_ACCEPT_LOCK_MS) {
-            Log.d("APPDBG", "Wake ignored during service lock");
+            Log.d(TAG, "Wake ignored during service lock");
             return false;
         }
 
@@ -262,14 +162,14 @@ public class VoiceAssistantService extends Service {
         wakeWordStartRequested = true;
 
         if (wakeRestartScheduled) {
-            Log.d("APPDBG", "Wake restart already scheduled: " + reason);
+            Log.d(TAG, "Wake restart already scheduled: " + reason);
             return;
         }
 
         wakeRestartScheduled = true;
         int token = ++wakeRestartToken;
 
-        Log.d("APPDBG", "Scheduling wake restart after " + reason);
+        Log.d(TAG, "Scheduling wake restart after " + reason);
         broadcastStatus("Returning to wake listening...");
 
         mainHandler.postDelayed(() -> {
@@ -281,7 +181,7 @@ public class VoiceAssistantService extends Service {
 
             if (currentState != AssistantState.RECOVERING_TO_WAKE &&
                     currentState != AssistantState.SPEAKING) {
-                Log.d("APPDBG", "Wake restart skipped in state: " + currentState);
+                Log.d(TAG, "Wake restart skipped in state: " + currentState);
                 return;
             }
 
@@ -308,7 +208,7 @@ public class VoiceAssistantService extends Service {
         new Thread(() -> {
             WakeWordEngine engine = null;
             try {
-                Log.d("APPDBG", "Wake engine init START (background)");
+                Log.d(TAG, "Wake engine init START (background)");
 
                 engine = new WakeWordEngine(
                         this,
@@ -340,7 +240,7 @@ public class VoiceAssistantService extends Service {
 
                 WakeWordEngine initializedEngine = engine;
 
-                Log.d("APPDBG", "Wake engine init DONE");
+                Log.d(TAG, "Wake engine init DONE");
 
                 mainHandler.post(() -> {
                     if (serviceDestroyed) {
@@ -361,7 +261,7 @@ public class VoiceAssistantService extends Service {
                 });
 
             } catch (Exception e) {
-                Log.e("APPDBG", "Wake init error", e);
+                Log.e(TAG, "Wake init error", e);
                 if (engine != null) {
                     engine.release();
                 }
@@ -369,7 +269,7 @@ public class VoiceAssistantService extends Service {
                 mainHandler.post(() -> {
                     wakeWordReady = false;
                     wakeWordInitializing = false;
-                    broadcastStatus("Wake word init failed: " + e.getMessage());
+                    broadcastStatus("Wake word init failed: " + safeMessage(e));
                 });
             }
         }, "WakeInitThread").start();
@@ -382,7 +282,14 @@ public class VoiceAssistantService extends Service {
 
         if (currentState == AssistantState.LISTENING_COMMAND ||
                 currentState == AssistantState.PROCESSING) {
-            Log.d("APPDBG", "Wake start deferred in state: " + currentState);
+            Log.d(TAG, "Wake start deferred in state: " + currentState);
+            return;
+        }
+
+        if (currentState == AssistantState.SPEAKING) {
+            returnToWakeAfterSpeech = true;
+            wakeWordStartRequested = true;
+            broadcastStatus("Wake listening will resume after speech");
             return;
         }
 
@@ -409,7 +316,7 @@ public class VoiceAssistantService extends Service {
             wakeWordEngine.start();
             broadcastStatus("Listening for wake word...");
         } catch (Exception e) {
-            broadcastStatus("Wake word start failed: " + e.getMessage());
+            broadcastStatus("Wake word start failed: " + safeMessage(e));
         }
     }
 
@@ -428,57 +335,204 @@ public class VoiceAssistantService extends Service {
     private void startCommandListening() {
         cancelScheduledWakeWordRestart();
 
-        if (speechRecognizer == null) {
-            broadcastStatus("Speech recognition not available");
-
-            if (returnToWakeAfterSpeech || awaitingCommandAfterWake) {
-                scheduleWakeWordRestart("speech recognition unavailable", COMMAND_RECOVERY_DELAY_MS);
-            }
+        if (serviceDestroyed) {
             return;
         }
 
-        if (isListening) return;
+        if (currentState == AssistantState.LISTENING_COMMAND ||
+                currentState == AssistantState.PROCESSING) {
+            broadcastStatus("Command already in progress");
+            return;
+        }
+
+        if (commandRecorder == null) {
+            int token = ++commandSessionToken;
+            handleCommandFailure("Audio recorder is not available", token);
+            return;
+        }
 
         stopWakeWordListening();
 
+        if (tts != null) {
+            tts.stop();
+        }
+
         currentState = AssistantState.LISTENING_COMMAND;
-        isListening = true;
+        int token = ++commandSessionToken;
 
-        mainHandler.post(() -> {
-            try {
-                speechRecognizer.startListening(speechRecognizerIntent);
-                broadcastStatus("Listening for command...");
-            } catch (Exception e) {
-                isListening = false;
-                broadcastStatus("Voice start failed");
+        broadcastStatus("Listening for command...");
 
-                if (returnToWakeAfterSpeech || awaitingCommandAfterWake) {
-                    scheduleWakeWordRestart("voice start failure", COMMAND_RECOVERY_DELAY_MS);
-                }
+        commandRecorder.recordOnce(COMMAND_MAX_DURATION_MS, new CommandAudioRecorder.RecordCallback() {
+            @Override
+            public void onSuccess(File wavFile) {
+                mainHandler.post(() -> {
+                    if (!isActiveCommand(token)) {
+                        deleteAudioFile(wavFile);
+                        return;
+                    }
+
+                    currentState = AssistantState.PROCESSING;
+                    broadcastStatus("Sending audio to assistant...");
+                    sendAudioToBackend(wavFile, token);
+                });
+            }
+
+            @Override
+            public void onError(String error) {
+                mainHandler.post(() ->
+                        handleCommandFailure("Recording failed: " + safeText(error), token)
+                );
             }
         });
     }
 
+    private void sendAudioToBackend(File wavFile, int token) {
+        broadcastStatus("Thinking...");
+
+        backendClient.processAudio(wavFile, new AssistantBackendClient.AssistantCallback() {
+            @Override
+            public void onSuccess(AssistantBackendClient.AssistantResult result) {
+                mainHandler.post(() -> {
+                    deleteAudioFile(wavFile);
+
+                    if (!isActiveCommand(token)) {
+                        return;
+                    }
+
+                    handleBackendResult(result, token);
+                });
+            }
+
+            @Override
+            public void onError(String error) {
+                mainHandler.post(() -> {
+                    deleteAudioFile(wavFile);
+                    handleCommandFailure("Backend error: " + safeText(error), token);
+                });
+            }
+        });
+    }
+
+    private void handleBackendResult(AssistantBackendClient.AssistantResult result, int token) {
+        if (result == null) {
+            handleCommandFailure("Backend returned an empty response", token);
+            return;
+        }
+
+        if (!result.ok) {
+            String error = result.error == null || result.error.trim().isEmpty()
+                    ? "Backend returned ok=false"
+                    : result.error;
+            handleCommandFailure(error, token);
+            return;
+        }
+
+        String transcript = safeText(result.transcript);
+        String reply = safeText(result.reply);
+        String action = safeText(result.action);
+        String value = safeText(result.value);
+
+        if (reply.isEmpty()) {
+            reply = "Done.";
+        }
+
+        broadcastAssistantResult(transcript, reply, action, value, result);
+
+        if (hasAction(action)) {
+            executeAction(action, value);
+        }
+
+        speak(reply);
+    }
+
+    private void handleCommandFailure(String error, int token) {
+        if (!isActiveCommand(token)) {
+            return;
+        }
+
+        currentState = AssistantState.PROCESSING;
+        String message = safeText(error);
+        if (message.isEmpty()) {
+            message = "Command failed";
+        }
+
+        Log.w(TAG, message);
+        broadcastError(message);
+        speak("I couldn't process that.");
+    }
+
+    private boolean isActiveCommand(int token) {
+        return !serviceDestroyed && token == commandSessionToken;
+    }
+
     private void stopCommandListening() {
-        if (speechRecognizer == null) return;
-        if (!isListening && currentState != AssistantState.LISTENING_COMMAND) return;
+        commandSessionToken++;
+
+        if (commandRecorder == null) {
+            return;
+        }
 
         try {
-            isListening = false;
-            speechRecognizer.cancel();
+            if (commandRecorder.isRecording()) {
+                commandRecorder.stop();
+            }
         } catch (Exception ignored) {
         }
     }
 
     private void broadcastStatus(String status) {
-        Intent intent = new Intent("ASSISTANT_UPDATE");
-        intent.putExtra("status", status); // ✅ NOT "message"
+        Intent intent = new Intent(ACTION_ASSISTANT_UPDATE);
+        intent.putExtra("status", status);
         sendBroadcast(intent);
+    }
+
+    private void broadcastError(String error) {
+        Intent intent = new Intent(ACTION_ASSISTANT_UPDATE);
+        intent.putExtra("status", "Error");
+        intent.putExtra("message", "Error: " + error);
+        sendBroadcast(intent);
+    }
+
+    private void broadcastAssistantResult(
+            String transcript,
+            String reply,
+            String action,
+            String value,
+            AssistantBackendClient.AssistantResult result
+    ) {
+        Intent intent = new Intent(ACTION_ASSISTANT_UPDATE);
+        intent.putExtra("status", "Done");
+        intent.putExtra("message", formatResultMessage(transcript, reply));
+        intent.putExtra("transcript", transcript);
+        intent.putExtra("reply", reply);
+        intent.putExtra("action", action);
+        intent.putExtra("value", value);
+        intent.putExtra("stt_sec", result.sttSec);
+        intent.putExtra("llm_sec", result.llmSec);
+        intent.putExtra("total_sec", result.totalSec);
+        sendBroadcast(intent);
+    }
+
+    private String formatResultMessage(String transcript, String reply) {
+        StringBuilder builder = new StringBuilder();
+
+        if (!transcript.isEmpty()) {
+            builder.append("You: ").append(transcript);
+        }
+
+        if (!reply.isEmpty()) {
+            if (builder.length() > 0) {
+                builder.append("\n\n");
+            }
+            builder.append("Assistant: ").append(reply);
+        }
+
+        return builder.toString();
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        Log.d("APPDBG", "Service onStartCommand");
+        Log.d(TAG, "Service onStartCommand");
 
         Notification notification = new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setContentTitle("Voice Assistant")
@@ -489,22 +543,9 @@ public class VoiceAssistantService extends Service {
 
         startForeground(NOTIFICATION_ID, notification);
 
-        String action = null;
-        String commandText = null;
+        String action = intent != null ? intent.getAction() : null;
 
-        if (intent != null) {
-            action = intent.getAction();
-            commandText = intent.getStringExtra("command_text");
-        }
-
-        if (commandText != null && !commandText.trim().isEmpty()) {
-            stopWakeWordListening();
-            returnToWakeAfterSpeech = false;
-            awaitingCommandAfterWake = false;
-            processCommand(commandText);
-
-        } else if (ACTION_START_COMMAND.equals(action)) {
-            stopWakeWordListening();
+        if (ACTION_START_COMMAND.equals(action)) {
             returnToWakeAfterSpeech = false;
             awaitingCommandAfterWake = false;
             startCommandListening();
@@ -533,11 +574,6 @@ public class VoiceAssistantService extends Service {
             wakeWordEngine = null;
         }
 
-        if (speechRecognizer != null) {
-            speechRecognizer.destroy();
-            speechRecognizer = null;
-        }
-
         if (tts != null) {
             tts.stop();
             tts.shutdown();
@@ -558,6 +594,8 @@ public class VoiceAssistantService extends Service {
                 startCommandListening();
             } else if (returnToWakeAfterSpeech) {
                 scheduleWakeWordRestart("tts unavailable", COMMAND_RECOVERY_DELAY_MS);
+            } else {
+                currentState = AssistantState.IDLE_WAKE_WORD;
             }
             return;
         }
@@ -583,22 +621,30 @@ public class VoiceAssistantService extends Service {
     }
 
     private void executeAction(String action, String value) {
-        if (action == null) return;
+        if (!hasAction(action)) {
+            return;
+        }
 
-        action = action.trim().toLowerCase();
-        if (value == null) value = "";
+        String normalizedAction = action.trim().toLowerCase(Locale.US);
+        String normalizedValue = value == null ? "" : value.trim();
 
-        Consumer<String> handler = actionHandlers.get(action);
+        Consumer<String> handler = actionHandlers.get(normalizedAction);
         if (handler == null) {
-            Log.w("APPDBG", "Unknown action: " + action);
+            Log.w(TAG, "Unknown action: " + normalizedAction);
             return;
         }
 
         try {
-            handler.accept(value);
+            handler.accept(normalizedValue);
         } catch (Exception e) {
-            Log.e("APPDBG", "Action failed: " + action, e);
+            Log.e(TAG, "Action failed: " + normalizedAction, e);
         }
+    }
+
+    private boolean hasAction(String action) {
+        return action != null &&
+                !action.trim().isEmpty() &&
+                !"none".equalsIgnoreCase(action.trim());
     }
 
     private void launchIntent(Intent intent) {
@@ -606,7 +652,7 @@ public class VoiceAssistantService extends Service {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(intent);
         } catch (Exception e) {
-            Log.e("APPDBG", "Intent launch failed", e);
+            Log.e(TAG, "Intent launch failed", e);
         }
     }
 
@@ -661,7 +707,7 @@ public class VoiceAssistantService extends Service {
                 intent.putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, true);
                 launchIntent(intent);
             } catch (Exception e) {
-                Log.e("APPDBG", "Invalid alarm value: " + value, e);
+                Log.e(TAG, "Invalid alarm value: " + value, e);
             }
         });
 
@@ -675,7 +721,7 @@ public class VoiceAssistantService extends Service {
                 intent.putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, true);
                 launchIntent(intent);
             } catch (Exception e) {
-                Log.e("APPDBG", "Invalid timer value: " + value, e);
+                Log.e(TAG, "Invalid timer value: " + value, e);
             }
         });
 
@@ -727,37 +773,22 @@ public class VoiceAssistantService extends Service {
             if (intent != null) {
                 launchIntent(intent);
             } else {
-                Log.w("APPDBG", "Package not found: " + value);
+                Log.w(TAG, "Package not found: " + value);
             }
         });
     }
 
-    private void processCommand(String text) {
-        currentState = AssistantState.PROCESSING;
-        broadcastStatus("Thinking...");
+    private void deleteAudioFile(File file) {
+        if (file != null && file.exists() && !file.delete()) {
+            Log.w(TAG, "Could not delete temp audio file: " + file.getAbsolutePath());
+        }
+    }
 
-        assistantCore.process(text, new AssistantCore.AssistantCallback() {
-            @Override
-            public void onSuccess(AssistantCore.AssistantResult result) {
-                executeAction(result.action, result.value);
+    private static String safeText(String value) {
+        return value == null ? "" : value.trim();
+    }
 
-                Intent updateIntent = new Intent("ASSISTANT_UPDATE");
-                updateIntent.putExtra("message", result.message);
-                updateIntent.putExtra("action", result.action);
-                updateIntent.putExtra("value", result.value);
-                sendBroadcast(updateIntent);
-
-                speak(result.message);
-            }
-
-            @Override
-            public void onError(String error) {
-                Intent updateIntent = new Intent("ASSISTANT_UPDATE");
-                updateIntent.putExtra("message", "Error: " + error);
-                sendBroadcast(updateIntent);
-
-                speak("I encountered an error.");
-            }
-        });
+    private static String safeMessage(Exception e) {
+        return e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
     }
 }
