@@ -5,12 +5,12 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Intent;
+import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
-import android.os.Looper;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
@@ -19,6 +19,14 @@ import android.util.Log;
 
 import androidx.core.app.NotificationCompat;
 
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Locale;
@@ -36,6 +44,10 @@ public class VoiceAssistantService extends Service {
     private static final long WAKE_ACCEPT_LOCK_MS = 5000L;
     private static final long COMMAND_RECOVERY_DELAY_MS = 1200L;
 
+    private static final String KOKORO_TTS_URL = "http://192.168.1.11:8000/tts";
+    private static final String KOKORO_VOICE = "af_heart";
+    private static final double KOKORO_SPEED = 0.90;
+
     private TextToSpeech tts;
     private boolean ttsReady = false;
 
@@ -51,9 +63,12 @@ public class VoiceAssistantService extends Service {
     private boolean wakeWordStartRequested = false;
     private boolean serviceDestroyed = false;
 
-    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Handler mainHandler = new Handler(android.os.Looper.getMainLooper());
 
     private final Map<String, Consumer<String>> actionHandlers = new HashMap<>();
+
+    private MediaPlayer mediaPlayer;
+    private boolean isSpeakingAudio = false;
 
     private enum AssistantState {
         IDLE_WAKE_WORD,
@@ -91,47 +106,28 @@ public class VoiceAssistantService extends Service {
 
                 if (result != TextToSpeech.LANG_MISSING_DATA &&
                         result != TextToSpeech.LANG_NOT_SUPPORTED) {
+
                     tts.setSpeechRate(0.92f);
                     tts.setPitch(0.9f);
                     ttsReady = true;
 
-                    tts.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener() {
-                        @Override
-                        public void onStart(String utteranceId) {
-                        }
-
-                        @Override
-                        public void onDone(String utteranceId) {
-                            mainHandler.post(() -> {
-                                if (awaitingCommandAfterWake) {
-                                    awaitingCommandAfterWake = false;
-                                    startCommandListening();
-                                    return;
+                    tts.setOnUtteranceProgressListener(
+                            new android.speech.tts.UtteranceProgressListener() {
+                                @Override
+                                public void onStart(String utteranceId) {
                                 }
 
-                                if (returnToWakeAfterSpeech) {
-                                    returnToWakeAfterSpeech = false;
-                                    startWakeWordListening();
-                                }
-                            });
-                        }
-
-                        @Override
-                        public void onError(String utteranceId) {
-                            mainHandler.post(() -> {
-                                if (awaitingCommandAfterWake) {
-                                    awaitingCommandAfterWake = false;
-                                    startCommandListening();
-                                    return;
+                                @Override
+                                public void onDone(String utteranceId) {
+                                    mainHandler.post(() -> handleSpeechFinished());
                                 }
 
-                                if (returnToWakeAfterSpeech) {
-                                    returnToWakeAfterSpeech = false;
-                                    startWakeWordListening();
+                                @Override
+                                public void onError(String utteranceId) {
+                                    mainHandler.post(() -> handleSpeechFinished());
                                 }
-                            });
-                        }
-                    });
+                            }
+                    );
                 }
             }
         });
@@ -472,7 +468,7 @@ public class VoiceAssistantService extends Service {
 
     private void broadcastStatus(String status) {
         Intent intent = new Intent("ASSISTANT_UPDATE");
-        intent.putExtra("status", status); // ✅ NOT "message"
+        intent.putExtra("status", status);
         sendBroadcast(intent);
     }
 
@@ -527,6 +523,7 @@ public class VoiceAssistantService extends Service {
         serviceDestroyed = true;
         stopWakeWordListening();
         stopCommandListening();
+        stopAllSpeechPlayback();
 
         if (wakeWordEngine != null) {
             wakeWordEngine.release();
@@ -552,6 +549,142 @@ public class VoiceAssistantService extends Service {
     }
 
     private void speak(String text) {
+        String normalized = normalizeForSpeech(text);
+
+        if (normalized == null || normalized.trim().isEmpty()) {
+            handleSpeechFinished();
+            return;
+        }
+
+        currentState = AssistantState.SPEAKING;
+        stopAllSpeechPlayback();
+        playKokoro(normalized);
+    }
+
+    private String normalizeForSpeech(String text) {
+        if (text == null) return "";
+
+        String out = text.trim();
+
+        if (out.isEmpty()) return "";
+
+        out = out.replaceAll("\\s+", " ");
+        out = out.replace("...", "…");
+        return out;
+    }
+
+    private void playKokoro(String text) {
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            InputStream inputStream = null;
+            FileOutputStream fileOutputStream = null;
+
+            try {
+                JSONObject body = new JSONObject();
+                body.put("text", text);
+                body.put("voice", KOKORO_VOICE);
+                body.put("speed", KOKORO_SPEED);
+
+                URL url = new URL(KOKORO_TTS_URL);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("POST");
+                conn.setRequestProperty("Content-Type", "application/json");
+                conn.setConnectTimeout(6000);
+                conn.setReadTimeout(20000);
+                conn.setDoOutput(true);
+
+                OutputStream os = conn.getOutputStream();
+                os.write(body.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                os.flush();
+                os.close();
+
+                int code = conn.getResponseCode();
+                if (code < 200 || code >= 300) {
+                    throw new Exception("Kokoro HTTP " + code);
+                }
+
+                inputStream = conn.getInputStream();
+
+                File outFile = new File(getCacheDir(), "kokoro_tts.wav");
+                fileOutputStream = new FileOutputStream(outFile, false);
+
+                byte[] buffer = new byte[8192];
+                int len;
+
+                while ((len = inputStream.read(buffer)) != -1) {
+                    fileOutputStream.write(buffer, 0, len);
+                }
+
+                fileOutputStream.flush();
+
+                File finalOutFile = outFile;
+                mainHandler.post(() -> playAudioFile(finalOutFile, text));
+
+            } catch (Exception e) {
+                Log.e("APPDBG", "Kokoro TTS failed", e);
+                mainHandler.post(() -> speakWithAndroidFallback(text));
+            } finally {
+                try {
+                    if (inputStream != null) inputStream.close();
+                } catch (Exception ignored) {
+                }
+
+                try {
+                    if (fileOutputStream != null) fileOutputStream.close();
+                } catch (Exception ignored) {
+                }
+
+                if (conn != null) {
+                    conn.disconnect();
+                }
+            }
+        }, "KokoroTtsThread").start();
+    }
+
+    private void playAudioFile(File file, String fallbackText) {
+        try {
+            stopMediaPlayerOnly();
+
+            mediaPlayer = new MediaPlayer();
+            mediaPlayer.setDataSource(file.getAbsolutePath());
+
+            mediaPlayer.setOnPreparedListener(mp -> {
+                isSpeakingAudio = true;
+                mp.start();
+            });
+
+            mediaPlayer.setOnCompletionListener(mp -> {
+                isSpeakingAudio = false;
+                mp.release();
+                if (mediaPlayer == mp) {
+                    mediaPlayer = null;
+                }
+                handleSpeechFinished();
+            });
+
+            mediaPlayer.setOnErrorListener((mp, what, extra) -> {
+                Log.e("APPDBG", "MediaPlayer error what=" + what + " extra=" + extra);
+                isSpeakingAudio = false;
+                try {
+                    mp.release();
+                } catch (Exception ignored) {
+                }
+                if (mediaPlayer == mp) {
+                    mediaPlayer = null;
+                }
+                speakWithAndroidFallback(fallbackText);
+                return true;
+            });
+
+            mediaPlayer.prepareAsync();
+
+        } catch (Exception e) {
+            Log.e("APPDBG", "Audio playback failed", e);
+            speakWithAndroidFallback(fallbackText);
+        }
+    }
+
+    private void speakWithAndroidFallback(String text) {
         if (!ttsReady || text == null || text.trim().isEmpty()) {
             if (awaitingCommandAfterWake) {
                 awaitingCommandAfterWake = false;
@@ -565,6 +698,52 @@ public class VoiceAssistantService extends Service {
         currentState = AssistantState.SPEAKING;
         tts.stop();
         tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "SERVICE_TTS");
+    }
+
+    private void stopAllSpeechPlayback() {
+        stopMediaPlayerOnly();
+
+        try {
+            if (tts != null) {
+                tts.stop();
+            }
+        } catch (Exception ignored) {
+        }
+
+        isSpeakingAudio = false;
+    }
+
+    private void stopMediaPlayerOnly() {
+        try {
+            if (mediaPlayer != null) {
+                mediaPlayer.stop();
+            }
+        } catch (Exception ignored) {
+        }
+
+        try {
+            if (mediaPlayer != null) {
+                mediaPlayer.release();
+            }
+        } catch (Exception ignored) {
+        }
+
+        mediaPlayer = null;
+    }
+
+    private void handleSpeechFinished() {
+        isSpeakingAudio = false;
+
+        if (awaitingCommandAfterWake) {
+            awaitingCommandAfterWake = false;
+            startCommandListening();
+            return;
+        }
+
+        if (returnToWakeAfterSpeech) {
+            returnToWakeAfterSpeech = false;
+            startWakeWordListening();
+        }
     }
 
     private void createNotificationChannel() {
