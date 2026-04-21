@@ -1,0 +1,10 @@
+# Track only code, docs and the trained PyTorch weights.
+# Audio datasets (they include personal recordings), generated TTS clips,
+# checkpoints and intermediate export artifacts stay local.
+*
+!.gitignore
+!README.md
+!*.ipynb
+!*.py
+!wakeword_cnn.pth
+testtflite.ipynb
