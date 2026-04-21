@@ -1,1 +1,2 @@
 *.tflite
+!wake_word.tflite
