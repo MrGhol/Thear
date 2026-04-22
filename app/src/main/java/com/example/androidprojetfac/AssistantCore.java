@@ -1,7 +1,6 @@
 package com.example.androidprojetfac;
 
 import android.content.Context;
-import android.content.SharedPreferences;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -50,11 +49,9 @@ public class AssistantCore {
     }
 
     public void process(String userText, AssistantCallback callback) {
-        SharedPreferences prefs = AppSettings.prefs(context);
-
         String llmLink = AppSettings.getLlmLink(context);
         String llmModel = AppSettings.getLlmModel(context);
-        String llmApi = prefs.getString("llm_api", "");
+        String llmApi = AppSettings.getApiKey(context);
 
         if (userText == null || userText.trim().isEmpty()) {
             callback.onError("Empty input");

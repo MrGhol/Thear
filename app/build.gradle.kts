@@ -45,6 +45,7 @@ dependencies {
     implementation(libs.material)
     implementation(libs.activity)
     implementation(libs.constraintlayout)
+    implementation(libs.security.crypto)
 
     implementation("com.google.android.gms:play-services-tflite-java:16.3.0")
 

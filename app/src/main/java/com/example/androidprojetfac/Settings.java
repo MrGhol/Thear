@@ -39,7 +39,7 @@ public class Settings extends AppCompatActivity {
         llmbtn = findViewById(R.id.llmbtn);
 
         llmlinkslot.setText(prefs.getString("llm_link", ""));
-        llmapislot.setText(prefs.getString("llm_api", ""));
+        llmapislot.setText(AppSettings.getApiKey(this));
         llmmodelslot.setText(AppSettings.getLlmModel(this));
         kokorourlslot.setText(AppSettings.getKokoroUrl(this));
 
@@ -103,11 +103,11 @@ public class Settings extends AppCompatActivity {
             SharedPreferences.Editor editor = prefs.edit();
 
             editor.putString(AppSettings.KEY_LLM_LINK, llmlink);
-            editor.putString("llm_api", llmapi);
             editor.putString(AppSettings.KEY_LLM_MODEL, llmmodel);
             editor.putString(AppSettings.KEY_KOKORO_URL, kokorourl);
 
             editor.apply();
+            AppSettings.setApiKey(this, llmapi);
             Toast.makeText(this, "Settings saved", Toast.LENGTH_SHORT).show();
 
             Intent intent = new Intent(Settings.this, MainActivity.class);
