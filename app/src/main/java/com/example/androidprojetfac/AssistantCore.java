@@ -11,6 +11,9 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 
 public class AssistantCore {
 
@@ -20,14 +23,23 @@ public class AssistantCore {
         this.context = context.getApplicationContext();
     }
 
-    public static class AssistantResult {
+    public static class AssistantAction {
         public final String action;
         public final String value;
-        public final String message;
 
-        public AssistantResult(String action, String value, String message) {
+        public AssistantAction(String action, String value) {
             this.action = action;
             this.value = value;
+        }
+    }
+
+    public static class AssistantResult {
+        /** Actions to execute, in order. Empty for a plain reply. */
+        public final List<AssistantAction> actions;
+        public final String message;
+
+        public AssistantResult(List<AssistantAction> actions, String message) {
+            this.actions = Collections.unmodifiableList(actions);
             this.message = message;
         }
     }
@@ -127,13 +139,51 @@ public class AssistantCore {
                 .replace("```", "")
                 .trim();
 
-        JSONObject result = new JSONObject(content);
+        List<AssistantAction> actions = new ArrayList<>();
+        StringBuilder message = new StringBuilder();
 
-        String action = result.getString("action");
-        String value = result.getString("value");
-        String message = result.getString("message");
+        if (content.startsWith("[")) {
+            // Array of {"action","value","message"} objects.
+            JSONArray items = new JSONArray(content);
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject item = items.getJSONObject(i);
+                addAction(actions, item);
+                appendMessage(message, item.optString("message", ""));
+            }
+        } else {
+            JSONObject result = new JSONObject(content);
+            JSONArray items = result.optJSONArray("actions");
+            if (items != null) {
+                // {"actions":[{"action","value"}, ...],"message":"..."}
+                for (int i = 0; i < items.length(); i++) {
+                    addAction(actions, items.getJSONObject(i));
+                }
+            } else {
+                // Single {"action","value","message"} object.
+                addAction(actions, result);
+            }
+            appendMessage(message, result.optString("message", ""));
+        }
 
-        return new AssistantResult(action, value, message);
+        return new AssistantResult(actions, message.toString());
+    }
+
+    private static void addAction(List<AssistantAction> actions, JSONObject item) {
+        String action = item.optString("action", "").trim();
+        if (action.isEmpty() || action.equalsIgnoreCase("none") || action.equalsIgnoreCase("unknown")) {
+            return;
+        }
+        actions.add(new AssistantAction(action, item.optString("value", "")));
+    }
+
+    private static void appendMessage(StringBuilder sb, String message) {
+        if (message == null || message.trim().isEmpty()) {
+            return;
+        }
+        if (sb.length() > 0) {
+            sb.append(' ');
+        }
+        sb.append(message.trim());
     }
 
     private String getSystemPrompt() {
@@ -145,7 +195,12 @@ public class AssistantCore {
                 "You must strictly decide whether the user input requires an action or a normal response.\n\n" +
 
                 "Always respond using EXACTLY this JSON format:\n" +
-                "{\"action\":\"<action>\",\"value\":\"<value>\",\"message\":\"<message>\"}\n\n" +
+                "{\"actions\":[{\"action\":\"<action>\",\"value\":\"<value>\"}],\"message\":\"<message>\"}\n\n" +
+
+                "- \"actions\" lists every device action the user asked for, in the order they should run.\n" +
+                "- If the user asks for several things at once, add one entry per action, e.g.\n" +
+                "  {\"actions\":[{\"action\":\"timer\",\"value\":\"300\"},{\"action\":\"spotify_search\",\"value\":\"jazz\"}],\"message\":\"Timer started, and some jazz for you.\"}\n" +
+                "- \"message\" is one short reply covering all actions.\n\n" +
 
                 "Rules:\n" +
                 "- Output ONLY JSON. No explanations.\n" +
@@ -167,9 +222,8 @@ public class AssistantCore {
                 "- Use \"spotify_search\" ONLY for music search on Spotify.\n" +
                 "- Use \"open_app\" ONLY when a specific app package is clearly implied.\n\n" +
 
-                "- If the request does NOT require a real device action:\n" +
-                "  \"action\": \"none\"\n" +
-                "  \"value\": \"\"\n\n" +
+                "- If the request does NOT require a real device action, use an empty list:\n" +
+                "  \"actions\": []\n\n" +
 
                 "- Never guess or force an action.\n" +
                 "- Never use an action for general questions, explanations, or conversations.\n\n" +
@@ -203,6 +257,6 @@ public class AssistantCore {
                 "- Do NOT invent capabilities.\n\n" +
 
                 "- If the input is unclear:\n" +
-                "{\"action\":\"unknown\",\"value\":\"\",\"message\":\"I'm afraid I didn't quite understand.\"}";
+                "{\"actions\":[],\"message\":\"I'm afraid I didn't quite understand.\"}";
     }
 }

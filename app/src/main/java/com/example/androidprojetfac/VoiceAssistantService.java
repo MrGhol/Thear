@@ -918,12 +918,12 @@ public class VoiceAssistantService extends Service {
         assistantCore.process(text, new AssistantCore.AssistantCallback() {
             @Override
             public void onSuccess(AssistantCore.AssistantResult result) {
-                executeAction(result.action, result.value);
+                for (AssistantCore.AssistantAction a : result.actions) {
+                    executeAction(a.action, a.value);
+                }
 
                 Intent updateIntent = new Intent("ASSISTANT_UPDATE");
                 updateIntent.putExtra("message", result.message);
-                updateIntent.putExtra("action", result.action);
-                updateIntent.putExtra("value", result.value);
                 sendBroadcast(updateIntent);
 
                 speak(result.message);
