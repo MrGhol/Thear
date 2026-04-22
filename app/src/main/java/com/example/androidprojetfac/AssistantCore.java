@@ -50,9 +50,10 @@ public class AssistantCore {
     }
 
     public void process(String userText, AssistantCallback callback) {
-        SharedPreferences prefs = context.getSharedPreferences("LLMSettings", Context.MODE_PRIVATE);
+        SharedPreferences prefs = AppSettings.prefs(context);
 
-        String llmLink = prefs.getString("llm_link", "");
+        String llmLink = AppSettings.getLlmLink(context);
+        String llmModel = AppSettings.getLlmModel(context);
         String llmApi = prefs.getString("llm_api", "");
 
         if (userText == null || userText.trim().isEmpty()) {
@@ -75,7 +76,7 @@ public class AssistantCore {
                 conn.setDoOutput(true);
 
                 JSONObject body = new JSONObject();
-                body.put("model", "qwen/qwen3.5-9b");
+                body.put("model", llmModel);
 
                 JSONArray messages = new JSONArray();
 

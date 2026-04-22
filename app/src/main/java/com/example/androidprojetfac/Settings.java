@@ -16,6 +16,8 @@ import androidx.core.view.WindowInsetsCompat;
 public class Settings extends AppCompatActivity {
     EditText llmlinkslot;
     EditText llmapislot;
+    EditText llmmodelslot;
+    EditText kokorourlslot;
     Button llmbtn;
 
     @Override
@@ -28,14 +30,18 @@ public class Settings extends AppCompatActivity {
             v.setPadding(systemBars.left, systemBars.top, systemBars.right, systemBars.bottom);
             return insets;
         });
-        SharedPreferences prefs = getSharedPreferences("LLMSettings", MODE_PRIVATE);
+        SharedPreferences prefs = AppSettings.prefs(this);
 
         llmlinkslot = findViewById(R.id.llmlinkslot);
         llmapislot = findViewById(R.id.llmapislot);
+        llmmodelslot = findViewById(R.id.llmmodelslot);
+        kokorourlslot = findViewById(R.id.kokorourlslot);
         llmbtn = findViewById(R.id.llmbtn);
 
         llmlinkslot.setText(prefs.getString("llm_link", ""));
         llmapislot.setText(prefs.getString("llm_api", ""));
+        llmmodelslot.setText(AppSettings.getLlmModel(this));
+        kokorourlslot.setText(AppSettings.getKokoroUrl(this));
 
         makesettings();
     }
@@ -51,6 +57,7 @@ public class Settings extends AppCompatActivity {
         llmbtn.setOnClickListener(v ->{
             llmlinkslot.setError(null);
             llmapislot.setError(null);
+            kokorourlslot.setError(null);
             String llmlink = llmlinkslot.getText().toString().trim();
 
             if (llmlink.isEmpty()) {
@@ -83,11 +90,22 @@ public class Settings extends AppCompatActivity {
                 llmapislot.setError("API key required");
                 return;
             }
-            SharedPreferences prefs = getSharedPreferences("LLMSettings", MODE_PRIVATE);
+            String llmmodel = llmmodelslot.getText().toString().trim();
+            String kokorourl = kokorourlslot.getText().toString().trim();
+
+            if (!kokorourl.isEmpty()
+                    && !kokorourl.startsWith("http://") && !kokorourl.startsWith("https://")) {
+                kokorourlslot.setError("Invalid URL");
+                return;
+            }
+
+            SharedPreferences prefs = AppSettings.prefs(this);
             SharedPreferences.Editor editor = prefs.edit();
 
-            editor.putString("llm_link", llmlink);
+            editor.putString(AppSettings.KEY_LLM_LINK, llmlink);
             editor.putString("llm_api", llmapi);
+            editor.putString(AppSettings.KEY_LLM_MODEL, llmmodel);
+            editor.putString(AppSettings.KEY_KOKORO_URL, kokorourl);
 
             editor.apply();
             Toast.makeText(this, "Settings saved", Toast.LENGTH_SHORT).show();

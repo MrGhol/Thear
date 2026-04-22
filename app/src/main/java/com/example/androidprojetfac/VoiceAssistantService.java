@@ -44,7 +44,6 @@ public class VoiceAssistantService extends Service {
     private static final long WAKE_ACCEPT_LOCK_MS = 5000L;
     private static final long COMMAND_RECOVERY_DELAY_MS = 1200L;
 
-    private static final String KOKORO_TTS_URL = "http://192.168.1.11:8000/tts";
     private static final String KOKORO_VOICE = "af_heart";
     private static final double KOKORO_SPEED = 0.90;
 
@@ -558,7 +557,13 @@ public class VoiceAssistantService extends Service {
 
         currentState = AssistantState.SPEAKING;
         stopAllSpeechPlayback();
-        playKokoro(normalized);
+
+        String kokoroUrl = AppSettings.getKokoroUrl(this);
+        if (kokoroUrl.isEmpty()) {
+            speakWithAndroidFallback(normalized);
+        } else {
+            playKokoro(kokoroUrl, normalized);
+        }
     }
 
     private String normalizeForSpeech(String text) {
@@ -573,7 +578,7 @@ public class VoiceAssistantService extends Service {
         return out;
     }
 
-    private void playKokoro(String text) {
+    private void playKokoro(String kokoroUrl, String text) {
         new Thread(() -> {
             HttpURLConnection conn = null;
             InputStream inputStream = null;
@@ -585,7 +590,7 @@ public class VoiceAssistantService extends Service {
                 body.put("voice", KOKORO_VOICE);
                 body.put("speed", KOKORO_SPEED);
 
-                URL url = new URL(KOKORO_TTS_URL);
+                URL url = new URL(kokoroUrl);
                 conn = (HttpURLConnection) url.openConnection();
                 conn.setRequestMethod("POST");
                 conn.setRequestProperty("Content-Type", "application/json");
