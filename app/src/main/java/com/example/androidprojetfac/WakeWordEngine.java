@@ -31,6 +31,7 @@ import java.nio.channels.FileChannel;
  * - opens microphone with AudioRecord
  * - keeps a rolling 1-second audio window
  * - runs live inference every 250 ms
+ * - converts the model logits to a softmax probability for the wake class
  * - triggers listener with threshold + cooldown
  *
  * IMPORTANT:
@@ -54,10 +55,13 @@ public class WakeWordEngine {
     private static final int N_FFT = 400;
     private static final int HOP_LENGTH = 160;
 
-    // Detection config
+    // Detection config (thresholds apply to the softmax probability of WAKE_CLASS_INDEX)
+    private static final int WAKE_CLASS_INDEX = 1;
     private static final float DETECTION_THRESHOLD = 0.92f;
     private static final float DETECTION_RESET_THRESHOLD = 0.55f;
-    private static final int REQUIRED_CONSECUTIVE_DETECTIONS = 5;
+    // A spoken "hey there" usually keeps p >= 0.92 for only 1-3 windows at a 250 ms step,
+    // so requiring more consecutive windows misses most utterances.
+    private static final int REQUIRED_CONSECUTIVE_DETECTIONS = 1;
     private static final long DETECTION_COOLDOWN_MS = 4000L;
 
     private final Context context;
@@ -418,7 +422,17 @@ public class WakeWordEngine {
             return output[0];
         }
 
-        return output[1];
+        // The model outputs logits; class 0 = neg, class 1 = heythere.
+        // Thresholds are probabilities, so apply softmax first (as in notebook 05).
+        float max = Float.NEGATIVE_INFINITY;
+        for (float v : output) {
+            max = Math.max(max, v);
+        }
+        double sum = 0.0;
+        for (float v : output) {
+            sum += Math.exp(v - max);
+        }
+        return (float) (Math.exp(output[WAKE_CLASS_INDEX] - max) / sum);
     }
 
     private void notifyError(String error) {
