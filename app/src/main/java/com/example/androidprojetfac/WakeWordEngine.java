@@ -34,8 +34,8 @@ import java.nio.channels.FileChannel;
  * - triggers listener with threshold + cooldown
  *
  * IMPORTANT:
- * waveformToInputTensor() computes a native log-mel spectrogram for the model input.
- * Keep it in parity with the Python/librosa preprocessing used during training.
+ * waveformToInputTensor() uses LogMelFeatureExtractor, which reproduces the librosa
+ * preprocessing used during training. Keep the two in parity.
  */
 public class WakeWordEngine {
 
@@ -53,7 +53,6 @@ public class WakeWordEngine {
     private static final int STEP_SAMPLES = 4000;    // 250 ms
     private static final int N_FFT = 400;
     private static final int HOP_LENGTH = 160;
-    private static final float LOG_EPSILON = 1e-6f;
 
     // Detection config
     private static final float DETECTION_THRESHOLD = 0.92f;
@@ -83,10 +82,7 @@ public class WakeWordEngine {
     private long lastDetectionTimeMs = 0L;
     private int consecutiveDetectionFrames = 0;
 
-    private float[] hannWindow;
-    private float[][] melFilterBank;
-    private float[][] dftCosTable;
-    private float[][] dftSinTable;
+    private LogMelFeatureExtractor featureExtractor;
 
     public WakeWordEngine(Context context, Listener listener) throws Exception {
         this.context = context.getApplicationContext();
@@ -393,7 +389,13 @@ public class WakeWordEngine {
     }
 
     private float[][][][] waveformToInputTensor(float[] waveform) {
-        float[][] mel = computeLogMelSpectrogram(waveform);
+        if (featureExtractor == null) {
+            featureExtractor = new LogMelFeatureExtractor(SAMPLE_RATE, N_FFT, HOP_LENGTH, inputWidth);
+        }
+        float[][] mel = featureExtractor.compute(waveform);
+        if (mel.length != inputHeight) {
+            throw new IllegalStateException("Feature frames " + mel.length + " != model input " + inputHeight);
+        }
         float[][][][] input = new float[1][inputHeight][inputWidth][inputChannels];
 
         for (int t = 0; t < inputHeight; t++) {
@@ -405,173 +407,6 @@ public class WakeWordEngine {
         }
 
         return input;
-    }
-
-    private float[][] computeLogMelSpectrogram(float[] waveform) {
-        ensureFeatureExtractionTables();
-
-        int nFrames = inputHeight;
-        int nMels = inputWidth;
-        int nFreqs = N_FFT / 2 + 1;
-
-        float[][] melSpectrogram = new float[nFrames][nMels];
-        int pad = N_FFT / 2;
-        float[] padded = new float[waveform.length + 2 * pad];
-        System.arraycopy(waveform, 0, padded, pad, waveform.length);
-
-        float[] frameBuffer = new float[N_FFT];
-        float[] power = new float[nFreqs];
-
-        for (int frame = 0; frame < nFrames; frame++) {
-            int start = frame * HOP_LENGTH;
-
-            for (int i = 0; i < N_FFT; i++) {
-                int idx = start + i;
-                float sample = idx < padded.length ? padded[idx] : 0f;
-                frameBuffer[i] = sample * hannWindow[i];
-            }
-
-            computePowerSpectrum(frameBuffer, power);
-
-            for (int m = 0; m < nMels; m++) {
-                float sum = 0f;
-                for (int k = 0; k < nFreqs; k++) {
-                    sum += power[k] * melFilterBank[m][k];
-                }
-                melSpectrogram[frame][m] = (float) Math.log(sum + LOG_EPSILON);
-            }
-        }
-
-        float mean = 0f;
-        float var = 0f;
-        int count = nFrames * nMels;
-
-        for (int t = 0; t < nFrames; t++) {
-            for (int m = 0; m < nMels; m++) {
-                mean += melSpectrogram[t][m];
-            }
-        }
-        mean /= count;
-
-        for (int t = 0; t < nFrames; t++) {
-            for (int m = 0; m < nMels; m++) {
-                float d = melSpectrogram[t][m] - mean;
-                var += d * d;
-            }
-        }
-
-        float std = (float) Math.sqrt(var / count) + 1e-6f;
-
-        for (int t = 0; t < nFrames; t++) {
-            for (int m = 0; m < nMels; m++) {
-                melSpectrogram[t][m] = (melSpectrogram[t][m] - mean) / std;
-            }
-        }
-
-        Log.d(TAG, "Mel[0][0]: " + melSpectrogram[0][0]);
-        Log.d(TAG, "Mel mean/std computed");
-
-        return melSpectrogram;
-    }
-
-    private void ensureFeatureExtractionTables() {
-        if (hannWindow == null) {
-            hannWindow = createHannWindow(N_FFT);
-        }
-        if (melFilterBank == null || melFilterBank.length != inputWidth) {
-            melFilterBank = createMelFilterBank(N_FFT, inputWidth);
-        }
-        if (dftCosTable == null || dftSinTable == null) {
-            createDftTables(N_FFT);
-        }
-    }
-
-    private float[] createHannWindow(int nFft) {
-        float[] window = new float[nFft];
-        for (int i = 0; i < nFft; i++) {
-            window[i] = (float) (0.5 - 0.5 * Math.cos(2 * Math.PI * i / (nFft - 1)));
-        }
-        return window;
-    }
-
-    private void computePowerSpectrum(float[] frame, float[] power) {
-        for (int k = 0; k < power.length; k++) {
-            double real = 0.0;
-            double imag = 0.0;
-            float[] cosRow = dftCosTable[k];
-            float[] sinRow = dftSinTable[k];
-
-            for (int n = 0; n < frame.length; n++) {
-                real += frame[n] * cosRow[n];
-                imag -= frame[n] * sinRow[n];
-            }
-
-            power[k] = (float) (real * real + imag * imag);
-        }
-    }
-
-    private void createDftTables(int nFft) {
-        int nFreqs = nFft / 2 + 1;
-        dftCosTable = new float[nFreqs][nFft];
-        dftSinTable = new float[nFreqs][nFft];
-
-        for (int k = 0; k < nFreqs; k++) {
-            for (int n = 0; n < nFft; n++) {
-                double angle = 2.0 * Math.PI * k * n / nFft;
-                dftCosTable[k][n] = (float) Math.cos(angle);
-                dftSinTable[k][n] = (float) Math.sin(angle);
-            }
-        }
-    }
-
-    private float[][] createMelFilterBank(int nFft, int nMels) {
-        int nFreqs = nFft / 2 + 1;
-        float[][] filter = new float[nMels][nFreqs];
-
-        float fMin = 0f;
-        float fMax = SAMPLE_RATE / 2f;
-
-        float melMin = hzToMel(fMin);
-        float melMax = hzToMel(fMax);
-
-        float[] melPoints = new float[nMels + 2];
-        for (int i = 0; i < melPoints.length; i++) {
-            melPoints[i] = melMin + (melMax - melMin) * i / (nMels + 1);
-        }
-
-        int[] bin = new int[nMels + 2];
-        for (int i = 0; i < bin.length; i++) {
-            float hz = melToHz(melPoints[i]);
-            bin[i] = Math.min(nFreqs - 1, (int) ((nFft + 1) * hz / SAMPLE_RATE));
-        }
-
-        for (int m = 1; m <= nMels; m++) {
-            int left = bin[m - 1];
-            int center = bin[m];
-            int right = bin[m + 1];
-
-            if (center > left) {
-                for (int k = left; k < center; k++) {
-                    filter[m - 1][k] = (k - left) / (float) (center - left);
-                }
-            }
-
-            if (right > center) {
-                for (int k = center; k < right; k++) {
-                    filter[m - 1][k] = (right - k) / (float) (right - center);
-                }
-            }
-        }
-
-        return filter;
-    }
-
-    private float hzToMel(float hz) {
-        return 2595f * (float) Math.log10(1f + hz / 700f);
-    }
-
-    private float melToHz(float mel) {
-        return 700f * ((float) Math.pow(10f, mel / 2595f) - 1f);
     }
 
     private float extractWakeScore(float[] output) {
