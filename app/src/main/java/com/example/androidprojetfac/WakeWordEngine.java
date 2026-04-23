@@ -32,7 +32,7 @@ import java.nio.channels.FileChannel;
  * - keeps a rolling 1-second audio window
  * - runs live inference every 250 ms
  * - converts the model logits to a softmax probability for the wake class
- * - triggers listener with threshold + cooldown
+ * - triggers listener with threshold + cooldown (WakeWordDetector)
  *
  * IMPORTANT:
  * waveformToInputTensor() uses LogMelFeatureExtractor, which reproduces the librosa
@@ -83,8 +83,12 @@ public class WakeWordEngine {
 
     private volatile boolean running = false;
     private Thread workerThread;
-    private long lastDetectionTimeMs = 0L;
-    private int consecutiveDetectionFrames = 0;
+    private final WakeWordDetector detector = new WakeWordDetector(
+            DETECTION_THRESHOLD,
+            DETECTION_RESET_THRESHOLD,
+            REQUIRED_CONSECUTIVE_DETECTIONS,
+            DETECTION_COOLDOWN_MS
+    );
 
     private LogMelFeatureExtractor featureExtractor;
 
@@ -190,7 +194,7 @@ public class WakeWordEngine {
         }
 
         running = true;
-        consecutiveDetectionFrames = 0;
+        detector.reset();
 
         workerThread = new Thread(() -> {
             Log.d(TAG, "Wake engine thread started");
@@ -234,27 +238,11 @@ public class WakeWordEngine {
                     float[] waveform = shortToFloat(ringBuffer);
                     float[][][][] inputTensor = waveformToInputTensor(waveform);
                     float[] output = runInference(inputTensor);
-                    float wakeScore = extractWakeScore(output);
+                    float wakeScore = WakeWordDetector.wakeScore(output, WAKE_CLASS_INDEX);
 
                     Log.d(TAG, "Wake score: " + wakeScore);
 
-                    long now = System.currentTimeMillis();
-                    if (now - lastDetectionTimeMs < DETECTION_COOLDOWN_MS) {
-                        consecutiveDetectionFrames = 0;
-                        continue;
-                    }
-
-                    if (wakeScore >= DETECTION_THRESHOLD) {
-                        consecutiveDetectionFrames++;
-                    } else if (wakeScore <= DETECTION_RESET_THRESHOLD) {
-                        consecutiveDetectionFrames = 0;
-                    } else if (consecutiveDetectionFrames > 0) {
-                        consecutiveDetectionFrames--;
-                    }
-
-                    if (consecutiveDetectionFrames >= REQUIRED_CONSECUTIVE_DETECTIONS) {
-                        lastDetectionTimeMs = now;
-                        consecutiveDetectionFrames = 0;
+                    if (detector.update(wakeScore, System.currentTimeMillis())) {
                         Log.d(TAG, "Wake word detected after consecutive frames");
 
                         if (listener != null) {
@@ -284,7 +272,7 @@ public class WakeWordEngine {
 
                 audioRecord = null;
                 running = false;
-                consecutiveDetectionFrames = 0;
+                detector.reset();
                 Log.d(TAG, "Wake engine thread stopped");
             }
         }, "WakeWordEngineThread");
@@ -294,7 +282,7 @@ public class WakeWordEngine {
 
     public synchronized void stop() {
         running = false;
-        consecutiveDetectionFrames = 0;
+        detector.reset();
 
         if (workerThread != null) {
             workerThread.interrupt();
@@ -411,28 +399,6 @@ public class WakeWordEngine {
         }
 
         return input;
-    }
-
-    private float extractWakeScore(float[] output) {
-        if (output == null || output.length == 0) {
-            return 0f;
-        }
-
-        if (output.length == 1) {
-            return output[0];
-        }
-
-        // The model outputs logits; class 0 = neg, class 1 = heythere.
-        // Thresholds are probabilities, so apply softmax first (as in notebook 05).
-        float max = Float.NEGATIVE_INFINITY;
-        for (float v : output) {
-            max = Math.max(max, v);
-        }
-        double sum = 0.0;
-        for (float v : output) {
-            sum += Math.exp(v - max);
-        }
-        return (float) (Math.exp(output[WAKE_CLASS_INDEX] - max) / sum);
     }
 
     private void notifyError(String error) {
