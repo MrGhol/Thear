@@ -121,7 +121,15 @@ cd Thear
 3. **(Optional) Kokoro TTS.** In **Settings**, set the Kokoro TTS URL (default `http://192.168.1.11:8000/tts`). The service POSTs `{text, voice, speed}` to it and plays the returned WAV. Clear the field to use Android TTS only. If the server is unreachable, the app falls back to Android TTS.
 4. Grant the microphone permission and tap **Start** to begin wake-word listening.
 
-**Tests:** `./gradlew testDebugUnitTest` / `./gradlew connectedDebugAndroidTest`. Only the Android Studio template tests exist so far.
+## Tests
+
+JVM unit tests live in `app/src/test/` and run without a device:
+
+```bash
+./gradlew :app:testDebugUnitTest    # Windows: .\gradlew.bat :app:testDebugUnitTest
+```
+
+They cover the LLM response parser (`{"actions":[...],"message"}`, plain arrays, the legacy single object, skipped `none`/`unknown` actions, ordering and malformed JSON), `LogMelFeatureExtractor` (output shape, determinism and values checked against librosa) and the wake-word softmax, threshold and cooldown logic. The real `org.json` library is added for these tests because Android's version is only a stub off-device. Reports are written to `app/build/reports/tests/testDebugUnitTest/`.
 
 ## Permissions
 
@@ -138,10 +146,12 @@ app/src/main/
 │   ├── Settings.java              # settings screen: LLM endpoint, API key, model, Kokoro URL
 │   ├── AppSettings.java           # settings storage and defaults, encrypted API key
 │   ├── VoiceAssistantService.java # foreground service, state machine, STT, TTS, action dispatch
-│   ├── WakeWordEngine.java        # AudioRecord loop, TFLite inference, softmax, debouncing
+│   ├── WakeWordEngine.java        # AudioRecord loop, TFLite inference
+│   ├── WakeWordDetector.java      # softmax wake score, threshold, debouncing, cooldown
 │   ├── LogMelFeatureExtractor.java # librosa-compatible log-mel features
 │   └── AssistantCore.java         # system prompt, chat-completions request, multi-action JSON parsing
 └── res/                       # layouts, theme, icons
+app/src/test/                  # JVM unit tests (parser, log-mel features, wake-word decisions)
 wakeword-model/                # data generation, augmentation, training, TFLite export, evaluation
 ```
 
