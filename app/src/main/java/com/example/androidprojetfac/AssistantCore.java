@@ -124,7 +124,13 @@ public class AssistantCore {
         }).start();
     }
 
-    private AssistantResult parseResponse(String response) throws Exception {
+    /**
+     * Parses a chat-completions response body. The assistant content may be
+     * {"actions":[...],"message":"..."}, a plain array of {"action","value","message"}
+     * objects, or a legacy single {"action","value","message"} object; "none",
+     * "unknown" and empty actions are skipped. Pure function, covered by unit tests.
+     */
+    static AssistantResult parseResponse(String response) throws Exception {
         JSONObject json = new JSONObject(response);
 
         String content = json

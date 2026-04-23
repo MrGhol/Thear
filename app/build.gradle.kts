@@ -50,6 +50,8 @@ dependencies {
     implementation("com.google.android.gms:play-services-tflite-java:16.3.0")
 
     testImplementation(libs.junit)
+    // Android's org.json is a stub in local unit tests; use the real library there.
+    testImplementation(libs.org.json)
     androidTestImplementation(libs.ext.junit)
     androidTestImplementation(libs.espresso.core)
 }
